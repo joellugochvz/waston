@@ -1,0 +1,64 @@
+pub mod detector;
+pub mod emulator;
+pub mod notify_os;
+pub mod pty;
+pub mod session;
+
+pub use detector::{AgentKind, SessionStatus};
+pub use emulator::{RenderCell, RenderSnapshot, Rgb, TerminalEmulator, DEFAULT_BG, DEFAULT_FG};
+pub use pty::{available_shells, detect_default_shell, detect_project_name, ShellKind, ShellOption};
+pub use session::{PaneNode, SessionId, SessionManager, SessionSummary, TabItem, TerminalSession};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detector::{infer_session_status, looks_like_waiting_prompt};
+    use std::time::Duration;
+
+    #[test]
+    fn terminal_emulator_renders_ansi_truecolor_and_title() {
+        let mut emu = TerminalEmulator::new(80, 24);
+        emu.feed_bytes(b"\x1b]0;Gemini CLI\x07\x1b[38;2;79;140;255mHola Waston\x1b[0m\r\n");
+
+        let (title, _) = emu.events_snapshot();
+        assert_eq!(title.as_deref(), Some("Gemini CLI"));
+
+        let snap = emu.snapshot();
+        assert_eq!(snap.cells[0].ch, 'H');
+        assert_eq!(snap.cells[0].fg, Rgb::new(79, 140, 255));
+        assert!(snap.recent_lines.iter().any(|l| l.contains("Hola Waston")));
+    }
+
+    #[test]
+    fn status_detector_distinguishes_working_waiting_and_done() {
+        assert!(looks_like_waiting_prompt("Allow once? [Y/n]"));
+        assert!(looks_like_waiting_prompt("Approve tool execution?"));
+
+        let (st_work, _) = infer_session_status(
+            true,
+            false,
+            Duration::from_millis(500),
+            &["Analizando archivos...".to_string()],
+            None,
+        );
+        assert_eq!(st_work, SessionStatus::Working);
+
+        let (st_wait, _) = infer_session_status(
+            true,
+            false,
+            Duration::from_secs(4),
+            &["Allow command `cargo test`? [Y/n]".to_string()],
+            None,
+        );
+        assert_eq!(st_wait, SessionStatus::Waiting);
+
+        let (st_done, _) = infer_session_status(
+            false,
+            false,
+            Duration::from_secs(5),
+            &["PS C:\\dev\\waston>".to_string()],
+            None,
+        );
+        assert_eq!(st_done, SessionStatus::Done);
+    }
+}

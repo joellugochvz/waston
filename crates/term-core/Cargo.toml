@@ -1,0 +1,18 @@
+[package]
+name = "term-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+alacritty_terminal = "0.25"
+anyhow.workspace = true
+dirs.workspace = true
+portable-pty = "0.9"
+serde.workspace = true
+sysinfo.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winrt-notification = "0.5"

@@ -1,0 +1,372 @@
+use crate::theme::{ACCENT_BLUE, BG_ACTIVE, BG_CARD, BG_TERMINAL, BORDER_STRONG, TEXT_PRIMARY};
+use eframe::egui::{self, Color32, CornerRadius, Event, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
+use term_core::{Rgb, TerminalSession, DEFAULT_BG};
+
+#[derive(Default)]
+pub struct TerminalViewState {
+    pub selection_start: Option<(usize, usize)>,
+    pub selection_end: Option<(usize, usize)>,
+    pub last_grid_size: (u16, u16),
+}
+
+pub fn render_terminal_view(
+    ui: &mut egui::Ui,
+    session: &mut TerminalSession,
+    view_state: &mut TerminalViewState,
+    font_size: f32,
+    accept_keyboard: bool,
+) {
+    let available = ui.available_rect_before_wrap();
+    let pad_x = 12.0;
+    let pad_y = 8.0;
+    let inner = Rect::from_min_max(
+        Pos2::new(available.min.x + pad_x, available.min.y + pad_y),
+        Pos2::new(
+            (available.max.x - pad_x).max(available.min.x + pad_x + 40.0),
+            (available.max.y - pad_y).max(available.min.y + pad_y + 40.0),
+        ),
+    );
+
+    // Fondo negro puro de la terminal
+    ui.painter().rect_filled(available, CornerRadius::ZERO, BG_TERMINAL);
+
+    let font_id = FontId::monospace(font_size);
+    let (cell_w, cell_h) = ui.fonts(|f| {
+        let w = f.glyph_width(&font_id, 'M').max(6.0);
+        let h = (f.row_height(&font_id) * 1.15).max(12.0);
+        (w, h)
+    });
+
+    let target_cols = ((inner.width() / cell_w).floor() as u16).clamp(24, 320);
+    let target_rows = ((inner.height() / cell_h).floor() as u16).clamp(6, 140);
+
+    if view_state.last_grid_size != (target_cols, target_rows) {
+        session.resize(target_cols, target_rows);
+        view_state.last_grid_size = (target_cols, target_rows);
+    }
+
+    let response = ui.interact(
+        available,
+        ui.id().with(("term_surface", session.id)),
+        Sense::click_and_drag(),
+    );
+
+    // Selección con ratón
+    let pos_to_cell = |pos: Pos2| -> (usize, usize) {
+        let col = (((pos.x - inner.min.x) / cell_w).floor() as isize)
+            .clamp(0, target_cols as isize - 1) as usize;
+        let row = (((pos.y - inner.min.y) / cell_h).floor() as isize)
+            .clamp(0, target_rows as isize - 1) as usize;
+        (row, col)
+    };
+
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let cell = pos_to_cell(pos);
+            view_state.selection_start = Some(cell);
+            view_state.selection_end = Some(cell);
+        }
+    } else if response.dragged_by(egui::PointerButton::Primary) {
+        if let Some(pos) = response.interact_pointer_pos() {
+            view_state.selection_end = Some(pos_to_cell(pos));
+        }
+    } else if response.clicked() {
+        view_state.selection_start = None;
+        view_state.selection_end = None;
+    }
+
+    // Rueda del ratón para scrollback
+    if response.hovered() {
+        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() > 2.0 {
+            let lines = (scroll_y / 14.0).round() as i32;
+            if lines != 0 {
+                session.scroll_display(lines);
+            }
+        }
+    }
+
+    // Entrada de teclado cuando no hay input de búsqueda ni overlay abierto
+    if accept_keyboard && !ui.ctx().wants_keyboard_input() {
+        let events = ui.input(|i| i.events.clone());
+        for ev in events {
+            match ev {
+                Event::Copy => {
+                    if let (Some(a), Some(b)) =
+                        (view_state.selection_start, view_state.selection_end)
+                    {
+                        let text = session.extract_selection(a, b);
+                        if !text.is_empty() {
+                            ui.ctx().copy_text(text);
+                        }
+                    }
+                }
+                Event::Paste(text) => {
+                    if !text.is_empty() {
+                        session.write_input(text.as_bytes());
+                    }
+                }
+                Event::Text(text) => {
+                    if !text.is_empty() {
+                        session.write_input(text.as_bytes());
+                    }
+                }
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    // Ctrl+Shift+C copiar selección
+                    if modifiers.ctrl && modifiers.shift && key == Key::C {
+                        if let (Some(a), Some(b)) =
+                            (view_state.selection_start, view_state.selection_end)
+                        {
+                            let text = session.extract_selection(a, b);
+                            if !text.is_empty() {
+                                ui.ctx().copy_text(text);
+                            }
+                        }
+                        continue;
+                    }
+                    // Evitar interceptar atajos globales de Waston
+                    if modifiers.ctrl
+                        && matches!(key, Key::T | Key::W | Key::B | Key::Tab)
+                    {
+                        continue;
+                    }
+                    if modifiers.ctrl && modifiers.shift && matches!(key, Key::U | Key::V) {
+                        continue;
+                    }
+                    if let Some(seq) = encode_key_to_vt(key, modifiers) {
+                        session.write_input(&seq);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Renderizado del grid ANSI/TrueColor
+    let Some(snap) = session.snapshot() else {
+        return;
+    };
+
+    let painter = ui.painter_at(available);
+    let sel_range = match (view_state.selection_start, view_state.selection_end) {
+        (Some(a), Some(b)) if a != b => {
+            if a <= b {
+                Some((a, b))
+            } else {
+                Some((b, a))
+            }
+        }
+        _ => None,
+    };
+
+    for row in 0..snap.rows {
+        let y = inner.min.y + row as f32 * cell_h;
+        let row_offset = row * snap.cols;
+
+        // 1. Fondos por corrida contigua (reduce draw calls)
+        let mut col = 0;
+        while col < snap.cols {
+            let cell = &snap.cells[row_offset + col];
+            let selected = is_cell_selected(sel_range, row, col);
+            let bg_col = if selected {
+                Some(Color32::from_rgba_premultiplied(54, 110, 195, 160))
+            } else if cell.bg != DEFAULT_BG {
+                Some(rgb_to_c32(cell.bg))
+            } else {
+                None
+            };
+
+            if let Some(fill) = bg_col {
+                let start_col = col;
+                col += 1;
+                while col < snap.cols {
+                    let next_cell = &snap.cells[row_offset + col];
+                    let next_sel = is_cell_selected(sel_range, row, col);
+                    let next_fill = if next_sel {
+                        Some(Color32::from_rgba_premultiplied(54, 110, 195, 160))
+                    } else if next_cell.bg != DEFAULT_BG {
+                        Some(rgb_to_c32(next_cell.bg))
+                    } else {
+                        None
+                    };
+                    if next_fill != Some(fill) {
+                        break;
+                    }
+                    col += 1;
+                }
+                let rect = Rect::from_min_size(
+                    Pos2::new(inner.min.x + start_col as f32 * cell_w, y),
+                    Vec2::new((col - start_col) as f32 * cell_w, cell_h),
+                );
+                painter.rect_filled(rect, CornerRadius::ZERO, fill);
+            } else {
+                col += 1;
+            }
+        }
+
+        // 2. Texto agrupado por color de primer plano contiguo
+        let mut col = 0;
+        while col < snap.cols {
+            let cell = &snap.cells[row_offset + col];
+            if cell.ch == ' ' && !cell.underline {
+                col += 1;
+                continue;
+            }
+            let start_col = col;
+            let fg = rgb_to_c32(cell.fg);
+            let underline = cell.underline;
+            let mut run = String::new();
+            run.push(cell.ch);
+            col += 1;
+
+            while col < snap.cols {
+                let next = &snap.cells[row_offset + col];
+                if rgb_to_c32(next.fg) != fg || next.underline != underline {
+                    break;
+                }
+                run.push(next.ch);
+                col += 1;
+            }
+
+            let trimmed_len = run.trim_end().len();
+            if trimmed_len > 0 {
+                let x = inner.min.x + start_col as f32 * cell_w;
+                painter.text(
+                    Pos2::new(x, y + cell_h * 0.5),
+                    egui::Align2::LEFT_CENTER,
+                    &run[..trimmed_len],
+                    font_id.clone(),
+                    fg,
+                );
+                if underline {
+                    let u_w = run[..trimmed_len].chars().count() as f32 * cell_w;
+                    painter.line_segment(
+                        [Pos2::new(x, y + cell_h - 1.5), Pos2::new(x + u_w, y + cell_h - 1.5)],
+                        Stroke::new(1.0_f32, fg),
+                    );
+                }
+            }
+        }
+    }
+
+    // Cursor de bloque nítido
+    if snap.cursor_visible {
+        let cx = inner.min.x + snap.cursor_col as f32 * cell_w;
+        let cy = inner.min.y + snap.cursor_row as f32 * cell_h;
+        let cursor_rect = Rect::from_min_size(Pos2::new(cx, cy + 1.0), Vec2::new(cell_w.max(2.0), cell_h - 2.0));
+        painter.rect_filled(
+            cursor_rect,
+            CornerRadius::same(1),
+            Color32::from_rgba_premultiplied(215, 222, 240, 175),
+        );
+    }
+
+    // Botón flotante "Ir al final ↓" cuando el usuario hizo scroll hacia arriba (como la 2ª imagen)
+    if snap.display_offset > 0 {
+        let pill_size = Vec2::new(124.0, 26.0);
+        let pill_rect = Rect::from_center_size(
+            Pos2::new(available.center().x, available.max.y - 24.0),
+            pill_size,
+        );
+        let pill_resp = ui.interact(pill_rect, ui.id().with("jump_bottom"), Sense::click());
+        let fill = if pill_resp.hovered() { BG_ACTIVE } else { BG_CARD };
+        painter.rect_filled(pill_rect, CornerRadius::same(13), fill);
+        painter.rect_stroke(
+            pill_rect,
+            CornerRadius::same(13),
+            Stroke::new(1.0_f32, if pill_resp.hovered() { ACCENT_BLUE } else { BORDER_STRONG }),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            pill_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Ir al final  ↓",
+            FontId::proportional(11.5),
+            TEXT_PRIMARY,
+        );
+        if pill_resp.clicked() {
+            session.scroll_to_bottom();
+        }
+    }
+}
+
+fn is_cell_selected(
+    range: Option<((usize, usize), (usize, usize))>,
+    row: usize,
+    col: usize,
+) -> bool {
+    let Some(((r0, c0), (r1, c1))) = range else {
+        return false;
+    };
+    if row < r0 || row > r1 {
+        return false;
+    }
+    if r0 == r1 {
+        col >= c0 && col <= c1
+    } else if row == r0 {
+        col >= c0
+    } else if row == r1 {
+        col <= c1
+    } else {
+        true
+    }
+}
+
+fn rgb_to_c32(rgb: Rgb) -> Color32 {
+    Color32::from_rgb(rgb.r, rgb.g, rgb.b)
+}
+
+fn encode_key_to_vt(key: Key, mods: egui::Modifiers) -> Option<Vec<u8>> {
+    if mods.ctrl && !mods.alt {
+        let ctrl_byte = match key {
+            Key::A => Some(0x01),
+            Key::C => Some(0x03),
+            Key::D => Some(0x04),
+            Key::E => Some(0x05),
+            Key::F => Some(0x06),
+            Key::G => Some(0x07),
+            Key::H => Some(0x08),
+            Key::K => Some(0x0B),
+            Key::L => Some(0x0C),
+            Key::N => Some(0x0E),
+            Key::P => Some(0x10),
+            Key::R => Some(0x12),
+            Key::U => Some(0x15),
+            Key::V => Some(0x16),
+            Key::Z => Some(0x1A),
+            _ => None,
+        };
+        if let Some(b) = ctrl_byte {
+            return Some(vec![b]);
+        }
+    }
+
+    match key {
+        Key::Enter => Some(b"\r".to_vec()),
+        Key::Backspace => Some(vec![0x7F]),
+        Key::Tab => {
+            if mods.shift {
+                Some(b"\x1b[Z".to_vec())
+            } else {
+                Some(b"\t".to_vec())
+            }
+        }
+        Key::Escape => Some(vec![0x1B]),
+        Key::ArrowUp => Some(b"\x1b[A".to_vec()),
+        Key::ArrowDown => Some(b"\x1b[B".to_vec()),
+        Key::ArrowRight => Some(b"\x1b[C".to_vec()),
+        Key::ArrowLeft => Some(b"\x1b[D".to_vec()),
+        Key::Home => Some(b"\x1b[H".to_vec()),
+        Key::End => Some(b"\x1b[F".to_vec()),
+        Key::PageUp => Some(b"\x1b[5~".to_vec()),
+        Key::PageDown => Some(b"\x1b[6~".to_vec()),
+        Key::Delete => Some(b"\x1b[3~".to_vec()),
+        Key::Insert => Some(b"\x1b[2~".to_vec()),
+        _ => None,
+    }
+}

@@ -1,0 +1,370 @@
+use crate::config::WastonConfig;
+use crate::theme::{apply_waston_theme, BG_ROOT, TEXT_MUTED, TEXT_PRIMARY};
+use crate::ui::sidebar::{render_sidebar, SidebarAction, SidebarState};
+use crate::ui::terminal_view::{render_terminal_view, TerminalViewState};
+use crate::ui::titlebar::{render_titlebar, TitlebarAction};
+use crate::ui::usage_overlay::{render_usage_overlay, UsageOverlayAction};
+use eframe::egui::{self, Key, ResizeDirection, ViewportCommand};
+use std::collections::HashMap;
+use std::sync::Arc;
+use term_core::{AgentKind, SessionId, SessionManager};
+use term_telemetry::{
+    spawn_telemetry_engine, DashboardStats, TelemetryCommand, TelemetryHandle, TelemetryUpdate,
+    TimeRange,
+};
+
+pub struct WastonApp {
+    config: WastonConfig,
+    sessions: SessionManager,
+    sidebar_state: SidebarState,
+    view_states: HashMap<SessionId, TerminalViewState>,
+    telemetry: TelemetryHandle,
+    dashboard: Option<DashboardStats>,
+    usage_open: bool,
+    usage_range: TimeRange,
+    selected_agent: Option<String>,
+    use_demo_override: Option<bool>,
+    startup_error: Option<String>,
+}
+
+impl WastonApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, force_demo: bool) -> Self {
+        apply_waston_theme(&cc.egui_ctx);
+
+        let config = WastonConfig::load();
+        let wake_ctx = cc.egui_ctx.clone();
+        let wake_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            wake_ctx.request_repaint();
+        });
+
+        let mut sessions = SessionManager::new(Arc::clone(&wake_ui), config.notifications_enabled);
+        let startup_error = sessions
+            .spawn_new_tab(None, None, None, AgentKind::Shell)
+            .err()
+            .map(|e| e.to_string());
+
+        let tel_ctx = cc.egui_ctx.clone();
+        let telemetry = spawn_telemetry_engine(
+            WastonConfig::db_path(),
+            config.extra_log_paths.clone(),
+            force_demo,
+            Box::new(move || tel_ctx.request_repaint()),
+        );
+
+        Self {
+            config,
+            sessions,
+            sidebar_state: SidebarState::default(),
+            view_states: HashMap::new(),
+            telemetry,
+            dashboard: None,
+            usage_open: false,
+            usage_range: TimeRange::Days30,
+            selected_agent: None,
+            use_demo_override: if force_demo { Some(true) } else { None },
+            startup_error,
+        }
+    }
+
+    fn request_dashboard_query(&self) {
+        let _ = self.telemetry.tx.send(TelemetryCommand::Query {
+            range: self.usage_range,
+            selected_agent: self.selected_agent.clone(),
+            use_demo: self.use_demo_override,
+        });
+    }
+
+    fn spawn_shell_tab(&mut self) {
+        if let Err(err) = self
+            .sessions
+            .spawn_new_tab(None, None, None, AgentKind::Shell)
+        {
+            self.startup_error = Some(err.to_string());
+        } else {
+            self.usage_open = false;
+        }
+    }
+
+    fn spawn_gemini_tab(&mut self) {
+        if let Err(err) =
+            self.sessions
+                .spawn_new_tab(None, None, Some("gemini"), AgentKind::GeminiCli)
+        {
+            self.startup_error = Some(err.to_string());
+        } else {
+            self.usage_open = false;
+        }
+    }
+
+    fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+        let (esc, toggle_usage, new_tab, close_tab, toggle_sidebar, focus_search, next_tab, prev_tab, zoom_in, zoom_out) =
+            ctx.input(|i| {
+                let ctrl = i.modifiers.ctrl;
+                let shift = i.modifiers.shift;
+                (
+                    i.key_pressed(Key::Escape),
+                    ctrl && shift && i.key_pressed(Key::U),
+                    ctrl && !shift && i.key_pressed(Key::T),
+                    ctrl && !shift && i.key_pressed(Key::W),
+                    ctrl && !shift && i.key_pressed(Key::B),
+                    ctrl && !shift && i.key_pressed(Key::K),
+                    ctrl && !shift && i.key_pressed(Key::Tab),
+                    ctrl && shift && i.key_pressed(Key::Tab),
+                    ctrl && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)),
+                    ctrl && i.key_pressed(Key::Minus),
+                )
+            });
+
+        if esc && self.usage_open {
+            self.usage_open = false;
+        }
+        if toggle_usage {
+            self.usage_open = !self.usage_open;
+            if self.usage_open {
+                self.request_dashboard_query();
+            }
+        }
+        if new_tab {
+            self.spawn_shell_tab();
+        }
+        if close_tab {
+            if let Some(id) = self.sessions.active_session_id() {
+                self.sessions.archive_session(id);
+                self.view_states.remove(&id);
+            }
+        }
+        if toggle_sidebar {
+            self.config.sidebar_visible = !self.config.sidebar_visible;
+            self.config.save();
+        }
+        if focus_search && self.config.sidebar_visible && !self.usage_open {
+            self.sidebar_state.focus_search = true;
+        }
+        if next_tab {
+            self.sessions.cycle_tab(true);
+            self.usage_open = false;
+        }
+        if prev_tab {
+            self.sessions.cycle_tab(false);
+            self.usage_open = false;
+        }
+        if zoom_in {
+            self.config.font_size = (self.config.font_size + 1.0).clamp(10.0, 24.0);
+            self.config.save();
+        }
+        if zoom_out {
+            self.config.font_size = (self.config.font_size - 1.0).clamp(10.0, 24.0);
+            self.config.save();
+        }
+    }
+
+    fn drain_telemetry_updates(&mut self) {
+        while let Ok(msg) = self.telemetry.rx.try_recv() {
+            match msg {
+                TelemetryUpdate::Dashboard(stats) => {
+                    self.dashboard = Some(*stats);
+                }
+                TelemetryUpdate::Indexed { new_events } => {
+                    tracing::debug!("indexados {new_events} nuevos eventos de telemetría");
+                }
+            }
+        }
+    }
+}
+
+impl Drop for WastonApp {
+    fn drop(&mut self) {
+        let _ = self.telemetry.tx.send(TelemetryCommand::Shutdown);
+    }
+}
+
+impl eframe::App for WastonApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_telemetry_updates();
+
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        self.sessions.poll_statuses(focused);
+
+        self.handle_global_shortcuts(ctx);
+        handle_frameless_resize(ctx);
+
+        // Barra superior personalizada oscura integrada con pestañas
+        if let Some(act) = render_titlebar(
+            ctx,
+            &self.sessions,
+            self.config.sidebar_visible,
+            self.usage_open,
+            self.config.notifications_enabled,
+        ) {
+            match act {
+                TitlebarAction::ToggleSidebar => {
+                    self.config.sidebar_visible = !self.config.sidebar_visible;
+                    self.config.save();
+                }
+                TitlebarAction::SelectTab(idx) => {
+                    self.sessions.set_active_tab(idx);
+                    self.usage_open = false;
+                }
+                TitlebarAction::CloseTab(id) => {
+                    self.sessions.archive_session(id);
+                    self.view_states.remove(&id);
+                }
+                TitlebarAction::NewTab => self.spawn_shell_tab(),
+                TitlebarAction::ToggleUsageOverlay => {
+                    self.usage_open = !self.usage_open;
+                    if self.usage_open {
+                        self.request_dashboard_query();
+                    }
+                }
+                TitlebarAction::ToggleNotifications => {
+                    self.config.notifications_enabled = !self.config.notifications_enabled;
+                    self.sessions
+                        .set_notifications_enabled(self.config.notifications_enabled);
+                    self.config.save();
+                }
+            }
+        }
+
+        if self.usage_open {
+            // Overlay a pantalla completa 'Uso de agentes'
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(BG_ROOT))
+                .show(ctx, |ui| {
+                    if let Some(act) =
+                        render_usage_overlay(ui, self.dashboard.as_ref(), self.usage_range)
+                    {
+                        match act {
+                            UsageOverlayAction::Close => self.usage_open = false,
+                            UsageOverlayAction::SetRange(r) => {
+                                self.usage_range = r;
+                                self.request_dashboard_query();
+                            }
+                            UsageOverlayAction::ToggleAgentFilter(agent) => {
+                                if self.selected_agent.as_deref() == Some(agent.as_str()) {
+                                    self.selected_agent = None;
+                                } else {
+                                    self.selected_agent = Some(agent);
+                                }
+                                self.request_dashboard_query();
+                            }
+                            UsageOverlayAction::ClearAgentFilter => {
+                                self.selected_agent = None;
+                                self.request_dashboard_query();
+                            }
+                            UsageOverlayAction::ToggleDemoMode(demo) => {
+                                self.use_demo_override = Some(demo);
+                                self.request_dashboard_query();
+                            }
+                            UsageOverlayAction::RescanNow => {
+                                let _ = self.telemetry.tx.send(TelemetryCommand::ForceRescan);
+                            }
+                        }
+                    }
+                });
+        } else {
+            // Barra lateral de sesiones y agentes
+            if self.config.sidebar_visible {
+                if let Some(act) = render_sidebar(ctx, &self.sessions, &mut self.sidebar_state) {
+                    match act {
+                        SidebarAction::NewShellSession => self.spawn_shell_tab(),
+                        SidebarAction::NewGeminiSession => self.spawn_gemini_tab(),
+                        SidebarAction::FocusSession(id) => self.sessions.focus_session(id),
+                        SidebarAction::ArchiveSession(id) => {
+                            self.sessions.archive_session(id);
+                            self.view_states.remove(&id);
+                        }
+                        SidebarAction::OpenUsageOverlay => {
+                            self.usage_open = true;
+                            self.request_dashboard_query();
+                        }
+                    }
+                }
+            }
+
+            // Panel central de terminal
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(BG_ROOT))
+                .show(ctx, |ui| {
+                    if let Some(active_id) = self.sessions.active_session_id() {
+                        let view_state = self.view_states.entry(active_id).or_default();
+                        if let Some(session) = self.sessions.active_session_mut() {
+                            render_terminal_view(
+                                ui,
+                                session,
+                                view_state,
+                                self.config.font_size,
+                                true,
+                            );
+                        }
+                    } else {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(ui.available_height() * 0.38);
+                            ui.label(
+                                egui::RichText::new("Waston")
+                                    .size(22.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.add_space(6.0);
+                            if let Some(ref err) = self.startup_error {
+                                ui.label(
+                                    egui::RichText::new(format!("No se pudo abrir la consola: {err}"))
+                                        .size(12.0)
+                                        .color(TEXT_MUTED),
+                                );
+                                ui.add_space(8.0);
+                            }
+                            if ui.button("+  Nueva sesión (Ctrl+T)").clicked() {
+                                self.spawn_shell_tab();
+                            }
+                        });
+                    }
+                });
+        }
+
+        // Refresco suave periódico para contadores de tiempo transcurrido y detección de estados
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
+/// Permite redimensionar la ventana sin bordes desde cualquier esquina o borde en Windows.
+fn handle_frameless_resize(ctx: &egui::Context) {
+    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    if maximized {
+        return;
+    }
+    let screen = ctx.screen_rect();
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let border = 5.0;
+    let left = pos.x <= screen.min.x + border;
+    let right = pos.x >= screen.max.x - border;
+    let top = pos.y <= screen.min.y + border;
+    let bottom = pos.y >= screen.max.y - border;
+
+    let dir = match (left, right, top, bottom) {
+        (true, _, true, _) => Some(ResizeDirection::NorthWest),
+        (_, true, true, _) => Some(ResizeDirection::NorthEast),
+        (true, _, _, true) => Some(ResizeDirection::SouthWest),
+        (_, true, _, true) => Some(ResizeDirection::SouthEast),
+        (true, _, _, _) => Some(ResizeDirection::West),
+        (_, true, _, _) => Some(ResizeDirection::East),
+        (_, _, true, _) => Some(ResizeDirection::North),
+        (_, _, _, true) => Some(ResizeDirection::South),
+        _ => None,
+    };
+
+    if let Some(d) = dir {
+        let icon = match d {
+            ResizeDirection::North | ResizeDirection::South => egui::CursorIcon::ResizeVertical,
+            ResizeDirection::East | ResizeDirection::West => egui::CursorIcon::ResizeHorizontal,
+            ResizeDirection::NorthWest | ResizeDirection::SouthEast => egui::CursorIcon::ResizeNwSe,
+            ResizeDirection::NorthEast | ResizeDirection::SouthWest => egui::CursorIcon::ResizeNeSw,
+        };
+        ctx.set_cursor_icon(icon);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
+        }
+    }
+}

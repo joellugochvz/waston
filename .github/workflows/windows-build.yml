@@ -1,0 +1,51 @@
+name: Build Waston (Windows)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-build:
+    name: Windows x86_64 MSVC (.exe + Tests)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --workspace --verbose
+
+      - name: Run clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build release binary (waston.exe)
+        run: cargo build --release --bin waston
+
+      - name: Verify binary exists
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "target\release\waston.exe")) {
+            throw "waston.exe no fue generado"
+          }
+          Get-Item "target\release\waston.exe" | Format-List Name, Length, LastWriteTime
+
+      - name: Upload waston.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: waston-windows-x86_64
+          path: target/release/waston.exe
+          if-no-files-found: error
