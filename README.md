@@ -13,6 +13,7 @@ Terminal nativa para Windows construida **100% en Rust** (`eframe`/`egui` + `wgp
   - Gráfico bidireccional **Tokens por día** (entrada hacia arriba en gris, salida hacia abajo en azul).
   - Mapa de calor 7×24 **Cuándo trabajan**.
   - Desglose por **Modelos** (barra por proveedor + tabla) y filtro interactivo por **Agentes**.
+- **Librería integrada de comandos rápidos PowerShell (`Ctrl+Shift+K` / `F1`):** Panel lateral acoplable con ejemplos reales por categoría (*Carpetas, Archivos, Instalar con winget, Git, Sistema, IA / Agentes*), buscador instantáneo y botones para **Insertar**, **Ejecutar** (solo comandos seguros) o **Copiar** directo a la terminal.
 - **Telemetría modular e incremental en SQLite:** Auto-descubre logs locales de **Gemini CLI** y **Antigravity** en `%USERPROFILE%\.gemini` con `notify` file watcher y modo **Datos de ejemplo** (`--demo` o botón en el overlay) si aún no hay historial local.
 
 ## Atajos de teclado
@@ -22,7 +23,8 @@ Terminal nativa para Windows construida **100% en Rust** (`eframe`/`egui` + `wgp
 | `Ctrl+T` | Nueva sesión de terminal |
 | `Ctrl+W` | Archivar / cerrar pestaña actual |
 | `Ctrl+Shift+U` | Abrir / cerrar panel **Uso de agentes** |
-| `Esc` | Cerrar panel **Uso de agentes** |
+| `Ctrl+Shift+K` / `F1` | Abrir / cerrar librería **Comandos rápidos PowerShell** |
+| `Esc` | Cerrar panel **Uso de agentes** o **Comandos rápidos** |
 | `Ctrl+B` | Mostrar / ocultar barra lateral |
 | `Ctrl+K` | Buscar en la barra lateral |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cambiar de pestaña |

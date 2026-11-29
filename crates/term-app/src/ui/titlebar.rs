@@ -10,6 +10,7 @@ pub enum TitlebarAction {
     SelectTab(usize),
     CloseTab(SessionId),
     NewTab,
+    ToggleCommandsPanel,
     ToggleUsageOverlay,
     ToggleNotifications,
 }
@@ -19,6 +20,7 @@ pub fn render_titlebar(
     sessions: &SessionManager,
     sidebar_visible: bool,
     usage_open: bool,
+    commands_open: bool,
     notifications_enabled: bool,
 ) -> Option<TitlebarAction> {
     let mut action = None;
@@ -33,7 +35,7 @@ pub fn render_titlebar(
         .show(ctx, |ui| {
             let full_rect = ui.max_rect();
             let controls_width = 138.0; // min + max + close
-            let tools_width = 76.0; // stats + bell
+            let tools_width = 110.0; // commands + stats + bell
             let left_width = if sidebar_visible { 44.0 } else { 112.0 };
 
             let left_rect = Rect::from_min_size(full_rect.min, Vec2::new(left_width, full_rect.height()));
@@ -234,9 +236,40 @@ pub fn render_titlebar(
                 }
             }
 
-            // Herramientas derecha: botón Uso de agentes + notificaciones
-            let stats_rect = Rect::from_center_size(
+            // Herramientas derecha: Comandos rápidos + Uso de agentes + notificaciones
+            let cmd_rect = Rect::from_center_size(
                 Pos2::new(tools_rect.min.x + 20.0, tools_rect.center().y),
+                Vec2::new(30.0, 26.0),
+            );
+            let cmd_resp = ui.interact(cmd_rect, ui.id().with("commands_btn"), Sense::click());
+            if commands_open && !usage_open {
+                ui.painter().rect_filled(
+                    cmd_rect,
+                    CornerRadius::same(6),
+                    Color32::from_rgba_premultiplied(30, 58, 96, 220),
+                );
+            } else if cmd_resp.hovered() {
+                ui.painter()
+                    .rect_filled(cmd_rect, CornerRadius::same(6), BG_HOVER);
+            }
+            ui.painter().text(
+                cmd_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "?",
+                egui::FontId::proportional(14.5),
+                if commands_open && !usage_open {
+                    ACCENT_BLUE
+                } else {
+                    TEXT_SECONDARY
+                },
+            );
+            if cmd_resp.clicked() {
+                action = Some(TitlebarAction::ToggleCommandsPanel);
+            }
+            cmd_resp.on_hover_text("Librería de comandos rápidos PowerShell (Ctrl+Shift+K / F1)");
+
+            let stats_rect = Rect::from_center_size(
+                Pos2::new(tools_rect.min.x + 54.0, tools_rect.center().y),
                 Vec2::new(30.0, 26.0),
             );
             let stats_resp = ui.interact(stats_rect, ui.id().with("usage_btn"), Sense::click());
@@ -261,7 +294,7 @@ pub fn render_titlebar(
             stats_resp.on_hover_text("Uso de agentes y tokens (Ctrl+Shift+U)");
 
             let bell_rect = Rect::from_center_size(
-                Pos2::new(tools_rect.min.x + 54.0, tools_rect.center().y),
+                Pos2::new(tools_rect.min.x + 88.0, tools_rect.center().y),
                 Vec2::new(28.0, 26.0),
             );
             let bell_resp = ui.interact(bell_rect, ui.id().with("bell_btn"), Sense::click());

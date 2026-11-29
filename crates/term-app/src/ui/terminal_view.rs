@@ -135,7 +135,11 @@ pub fn render_terminal_view(
                     {
                         continue;
                     }
-                    if modifiers.ctrl && modifiers.shift && matches!(key, Key::U | Key::V) {
+                    if modifiers.ctrl && modifiers.shift && matches!(key, Key::U | Key::V | Key::K)
+                    {
+                        continue;
+                    }
+                    if key == Key::F1 {
                         continue;
                     }
                     if let Some(seq) = encode_key_to_vt(key, modifiers) {

@@ -20,6 +20,7 @@ pub enum SidebarAction {
     FocusSession(SessionId),
     ArchiveSession(SessionId),
     OpenUsageOverlay,
+    OpenCommandsPanel,
 }
 
 pub struct SidebarState {
@@ -443,6 +444,22 @@ pub fn render_sidebar(
                         }
                     }) {
                         action = Some(SidebarAction::OpenUsageOverlay);
+                    }
+                    if quick_icon_button(
+                        ui,
+                        "commands_quick",
+                        "Comandos rápidos PowerShell (Ctrl+Shift+K / F1)",
+                        |p, c| {
+                            p.text(
+                                c,
+                                egui::Align2::CENTER_CENTER,
+                                "?",
+                                egui::FontId::proportional(14.0),
+                                TEXT_SECONDARY,
+                            );
+                        },
+                    ) {
+                        action = Some(SidebarAction::OpenCommandsPanel);
                     }
                 });
             });

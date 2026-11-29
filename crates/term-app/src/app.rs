@@ -1,4 +1,5 @@
 use crate::theme::{apply_waston_theme, BG_ROOT, TEXT_MUTED, TEXT_PRIMARY};
+use crate::ui::commands_panel::{render_commands_panel, CommandsPanelAction, CommandsPanelState};
 use crate::ui::sidebar::{render_sidebar, SidebarAction, SidebarState};
 use crate::ui::terminal_view::{render_terminal_view, TerminalViewState};
 use crate::ui::titlebar::{render_titlebar, TitlebarAction};
@@ -16,10 +17,12 @@ pub struct WastonApp {
     config: WastonConfig,
     sessions: SessionManager,
     sidebar_state: SidebarState,
+    commands_state: CommandsPanelState,
     view_states: HashMap<SessionId, TerminalViewState>,
     telemetry: TelemetryHandle,
     dashboard: Option<DashboardStats>,
     usage_open: bool,
+    commands_open: bool,
     usage_range: TimeRange,
     selected_agent: Option<String>,
     use_demo_override: Option<bool>,
@@ -54,10 +57,12 @@ impl WastonApp {
             config,
             sessions,
             sidebar_state: SidebarState::default(),
+            commands_state: CommandsPanelState::default(),
             view_states: HashMap::new(),
             telemetry,
             dashboard: None,
             usage_open: false,
+            commands_open: false,
             usage_range: TimeRange::Days30,
             selected_agent: None,
             use_demo_override: if force_demo { Some(true) } else { None },
@@ -71,6 +76,19 @@ impl WastonApp {
             selected_agent: self.selected_agent.clone(),
             use_demo: self.use_demo_override,
         });
+    }
+
+    fn toggle_commands_panel(&mut self) {
+        if self.usage_open {
+            self.usage_open = false;
+            self.commands_open = true;
+            self.commands_state.focus_search = true;
+        } else {
+            self.commands_open = !self.commands_open;
+            if self.commands_open {
+                self.commands_state.focus_search = true;
+            }
+        }
     }
 
     fn spawn_shell_tab(&mut self) {
@@ -96,32 +114,51 @@ impl WastonApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        let (esc, toggle_usage, new_tab, close_tab, toggle_sidebar, focus_search, next_tab, prev_tab, zoom_in, zoom_out) =
-            ctx.input(|i| {
-                let ctrl = i.modifiers.ctrl;
-                let shift = i.modifiers.shift;
-                (
-                    i.key_pressed(Key::Escape),
-                    ctrl && shift && i.key_pressed(Key::U),
-                    ctrl && !shift && i.key_pressed(Key::T),
-                    ctrl && !shift && i.key_pressed(Key::W),
-                    ctrl && !shift && i.key_pressed(Key::B),
-                    ctrl && !shift && i.key_pressed(Key::K),
-                    ctrl && !shift && i.key_pressed(Key::Tab),
-                    ctrl && shift && i.key_pressed(Key::Tab),
-                    ctrl && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)),
-                    ctrl && i.key_pressed(Key::Minus),
-                )
-            });
+        let (
+            esc,
+            toggle_usage,
+            toggle_commands,
+            new_tab,
+            close_tab,
+            toggle_sidebar,
+            focus_search,
+            next_tab,
+            prev_tab,
+            zoom_in,
+            zoom_out,
+        ) = ctx.input(|i| {
+            let ctrl = i.modifiers.ctrl;
+            let shift = i.modifiers.shift;
+            (
+                i.key_pressed(Key::Escape),
+                ctrl && shift && i.key_pressed(Key::U),
+                (ctrl && shift && i.key_pressed(Key::K)) || i.key_pressed(Key::F1),
+                ctrl && !shift && i.key_pressed(Key::T),
+                ctrl && !shift && i.key_pressed(Key::W),
+                ctrl && !shift && i.key_pressed(Key::B),
+                ctrl && !shift && i.key_pressed(Key::K),
+                ctrl && !shift && i.key_pressed(Key::Tab),
+                ctrl && shift && i.key_pressed(Key::Tab),
+                ctrl && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)),
+                ctrl && i.key_pressed(Key::Minus),
+            )
+        });
 
-        if esc && self.usage_open {
-            self.usage_open = false;
+        if esc {
+            if self.usage_open {
+                self.usage_open = false;
+            } else if self.commands_open {
+                self.commands_open = false;
+            }
         }
         if toggle_usage {
             self.usage_open = !self.usage_open;
             if self.usage_open {
                 self.request_dashboard_query();
             }
+        }
+        if toggle_commands {
+            self.toggle_commands_panel();
         }
         if new_tab {
             self.spawn_shell_tab();
@@ -193,6 +230,7 @@ impl eframe::App for WastonApp {
             &self.sessions,
             self.config.sidebar_visible,
             self.usage_open,
+            self.commands_open,
             self.config.notifications_enabled,
         ) {
             match act {
@@ -209,6 +247,7 @@ impl eframe::App for WastonApp {
                     self.view_states.remove(&id);
                 }
                 TitlebarAction::NewTab => self.spawn_shell_tab(),
+                TitlebarAction::ToggleCommandsPanel => self.toggle_commands_panel(),
                 TitlebarAction::ToggleUsageOverlay => {
                     self.usage_open = !self.usage_open;
                     if self.usage_open {
@@ -261,7 +300,7 @@ impl eframe::App for WastonApp {
                     }
                 });
         } else {
-            // Barra lateral de sesiones y agentes
+            // Barra lateral izquierda de sesiones y agentes
             if self.config.sidebar_visible {
                 if let Some(act) = render_sidebar(ctx, &self.sessions, &mut self.sidebar_state) {
                     match act {
@@ -275,6 +314,33 @@ impl eframe::App for WastonApp {
                         SidebarAction::OpenUsageOverlay => {
                             self.usage_open = true;
                             self.request_dashboard_query();
+                        }
+                        SidebarAction::OpenCommandsPanel => self.toggle_commands_panel(),
+                    }
+                }
+            }
+
+            // Panel lateral derecho: librería de comandos rápidos PowerShell
+            if self.commands_open {
+                if let Some(act) = render_commands_panel(ctx, &mut self.commands_state) {
+                    match act {
+                        CommandsPanelAction::Close => self.commands_open = false,
+                        CommandsPanelAction::InsertCommand(cmd) => {
+                            if let Some(session) = self.sessions.active_session_mut() {
+                                session.write_input(cmd.as_bytes());
+                            }
+                            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                                ctx.memory_mut(|m| m.surrender_focus(fid));
+                            }
+                        }
+                        CommandsPanelAction::RunCommand(cmd) => {
+                            if let Some(session) = self.sessions.active_session_mut() {
+                                let line = format!("{cmd}\r");
+                                session.write_input(line.as_bytes());
+                            }
+                            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                                ctx.memory_mut(|m| m.surrender_focus(fid));
+                            }
                         }
                     }
                 }
