@@ -79,6 +79,9 @@ pub struct TerminalSession {
     pub created_at: Instant,
     pub last_status_change: Instant,
     pub command_started_at: Option<Instant>,
+    pub working_started_at: Option<Instant>,
+    pub user_initiated_work: bool,
+    pub notified_current_task: bool,
     pub archived: bool,
     pub archived_at: Option<Instant>,
     pub archived_preview: String,
@@ -200,6 +203,9 @@ impl TerminalSession {
             created_at: now,
             last_status_change: now,
             command_started_at: initial_command.map(|_| now),
+            working_started_at: None,
+            user_initiated_work: initial_command.is_some(),
+            notified_current_task: false,
             archived: false,
             archived_at: None,
             archived_preview: String::new(),
@@ -220,9 +226,14 @@ impl TerminalSession {
             if self.command_started_at.is_none() {
                 self.command_started_at = Some(Instant::now());
             }
+            self.user_initiated_work = true;
+            self.notified_current_task = false;
         } else if bytes.contains(&0x03) {
             // Ctrl+C cancela el comando en curso
             self.command_started_at = None;
+            self.working_started_at = None;
+            self.user_initiated_work = false;
+            self.notified_current_task = true;
         }
 
         if let Some(rt) = &mut self.runtime {
@@ -252,15 +263,16 @@ impl TerminalSession {
         let cols = cols.max(20);
         let rows = rows.max(5);
         if let Some(rt) = &mut self.runtime {
+            // Redimensionar primero el emulador para que esté sincronizado cuando ConPTY reenvíe el viewport
+            if let Ok(mut emu) = rt.emulator.lock() {
+                emu.resize(cols as usize, rows as usize);
+            }
             let _ = rt.master.resize(PtySize {
                 rows,
                 cols,
                 pixel_width: 0,
                 pixel_height: 0,
             });
-            if let Ok(mut emu) = rt.emulator.lock() {
-                emu.resize(cols as usize, rows as usize);
-            }
         }
     }
 
@@ -382,6 +394,18 @@ impl SessionManager {
         initial_command: Option<&str>,
         initial_agent: AgentKind,
     ) -> Result<SessionId> {
+        self.spawn_new_tab_with_size(shell, cwd, initial_command, initial_agent, 120, 34)
+    }
+
+    pub fn spawn_new_tab_with_size(
+        &mut self,
+        shell: Option<ShellOption>,
+        cwd: Option<PathBuf>,
+        initial_command: Option<&str>,
+        initial_agent: AgentKind,
+        cols: u16,
+        rows: u16,
+    ) -> Result<SessionId> {
         let shell = shell.unwrap_or_else(detect_default_shell);
         let cwd = cwd.unwrap_or_else(|| {
             std::env::current_dir()
@@ -395,8 +419,8 @@ impl SessionManager {
             cwd,
             initial_command,
             initial_agent,
-            120,
-            34,
+            cols.max(24),
+            rows.max(8),
             Arc::clone(&self.wake_ui),
         )?;
         let id = session.id;
@@ -474,6 +498,15 @@ impl SessionManager {
 
     /// Reabre una sesión archivada en su misma carpeta y shell, eliminándola de archivadas.
     pub fn reopen_archived_session(&mut self, id: SessionId) -> Result<SessionId> {
+        self.reopen_archived_session_with_size(id, 120, 34)
+    }
+
+    pub fn reopen_archived_session_with_size(
+        &mut self,
+        id: SessionId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<SessionId> {
         let Some(pos) = self
             .sessions
             .iter()
@@ -488,7 +521,14 @@ impl SessionManager {
             AgentKind::GeminiCli => Some("gemini"),
             AgentKind::Shell => None,
         };
-        self.spawn_new_tab(Some(shell), Some(archived.cwd), init_cmd, archived.agent_kind)
+        self.spawn_new_tab_with_size(
+            Some(shell),
+            Some(archived.cwd),
+            init_cmd,
+            archived.agent_kind,
+            cols,
+            rows,
+        )
     }
 
     pub fn delete_archived_session(&mut self, id: SessionId) {
@@ -519,7 +559,7 @@ impl SessionManager {
             .collect()
     }
 
-    /// Actualiza estado Trabajando/Esperando/Listo y envía Toast de Windows si aplica.
+    /// Actualiza estado Trabajando/Esperando/Listo y envía Toast de Windows solo para tareas largas en segundo plano.
     pub fn poll_statuses(&mut self, window_focused: bool) {
         if self.last_poll.elapsed() < Duration::from_millis(400) {
             return;
@@ -598,24 +638,58 @@ impl SessionManager {
             sess.status = new_status;
             sess.status_snippet = snippet;
 
-            if new_status != prev_status {
-                sess.last_status_change = Instant::now();
-                let is_background = !window_focused || Some(sess.id) != active_id;
-                if self.notifications_enabled
-                    && is_background
-                    && prev_status == SessionStatus::Working
-                    && matches!(new_status, SessionStatus::Waiting | SessionStatus::Done)
-                {
-                    let title = format!("Waston · {}", sess.project_name);
-                    let body = match new_status {
-                        SessionStatus::Waiting => {
-                            format!("{} está esperando tu aprobación o respuesta.", sess.title)
-                        }
-                        SessionStatus::Done => format!("{} terminó su tarea.", sess.title),
-                        SessionStatus::Working => String::new(),
-                    };
-                    notify_agent_event(&title, &body);
+            let is_currently_viewed = window_focused && Some(sess.id) == active_id;
+
+            if new_status == SessionStatus::Working {
+                if sess.working_started_at.is_none() {
+                    sess.working_started_at = Some(Instant::now());
                 }
+            } else if new_status != prev_status {
+                let worked_duration = sess
+                    .working_started_at
+                    .take()
+                    .map(|t| t.elapsed())
+                    .unwrap_or(Duration::ZERO);
+                sess.last_status_change = Instant::now();
+
+                // Si el usuario ya está mirando esta sesión, marcarla vista sin notificar
+                if is_currently_viewed {
+                    sess.notified_current_task = true;
+                    sess.user_initiated_work = false;
+                } else if self.notifications_enabled
+                    && sess.user_initiated_work
+                    && !sess.notified_current_task
+                    && prev_status == SessionStatus::Working
+                {
+                    // Solo notificar si realmente corrió una tarea larga (>=8s para Listo, >=2s para Esperando)
+                    let meets_threshold = match new_status {
+                        SessionStatus::Done => worked_duration >= Duration::from_secs(8),
+                        SessionStatus::Waiting => {
+                            has_child && worked_duration >= Duration::from_secs(2)
+                        }
+                        SessionStatus::Working => false,
+                    };
+                    if meets_threshold {
+                        sess.notified_current_task = true;
+                        sess.user_initiated_work = false;
+                        let title = format!("Waston · {}", sess.project_name);
+                        let body = match new_status {
+                            SessionStatus::Waiting => {
+                                format!("{} está esperando tu aprobación o respuesta.", sess.title)
+                            }
+                            SessionStatus::Done => format!("{} terminó su tarea.", sess.title),
+                            SessionStatus::Working => String::new(),
+                        };
+                        notify_agent_event(&title, &body);
+                    } else if new_status == SessionStatus::Done {
+                        sess.user_initiated_work = false;
+                    }
+                }
+            } else if is_currently_viewed && new_status == SessionStatus::Done {
+                // El usuario está viendo la sesión ya terminada: evitar cualquier notificación posterior
+                sess.working_started_at = None;
+                sess.user_initiated_work = false;
+                sess.notified_current_task = true;
             }
         }
     }

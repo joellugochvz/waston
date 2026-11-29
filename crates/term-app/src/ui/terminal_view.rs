@@ -7,6 +7,7 @@ pub struct TerminalViewState {
     pub selection_start: Option<(usize, usize)>,
     pub selection_end: Option<(usize, usize)>,
     pub last_grid_size: (u16, u16),
+    pub pending_resize: Option<((u16, u16), std::time::Instant)>,
 }
 
 pub fn render_terminal_view(
@@ -15,7 +16,7 @@ pub fn render_terminal_view(
     view_state: &mut TerminalViewState,
     font_size: f32,
     accept_keyboard: bool,
-) {
+) -> (u16, u16) {
     let available = ui.available_rect_before_wrap();
     let pad_x = 12.0;
     let pad_y = 8.0;
@@ -40,9 +41,32 @@ pub fn render_terminal_view(
     let target_cols = ((inner.width() / cell_w).floor() as u16).clamp(24, 320);
     let target_rows = ((inner.height() / cell_h).floor() as u16).clamp(6, 140);
 
+    // Inicializar last_grid_size con el tamaño real del emulador para evitar un resize redundante en el frame 1
+    if view_state.last_grid_size == (0, 0) {
+        if let Some(snap) = session.snapshot() {
+            view_state.last_grid_size = (snap.cols as u16, snap.rows as u16);
+        }
+    }
+
     if view_state.last_grid_size != (target_cols, target_rows) {
-        session.resize(target_cols, target_rows);
-        view_state.last_grid_size = (target_cols, target_rows);
+        let now = std::time::Instant::now();
+        match view_state.pending_resize {
+            Some((size, since)) if size == (target_cols, target_rows) => {
+                if since.elapsed() >= std::time::Duration::from_millis(80) {
+                    session.resize(target_cols, target_rows);
+                    view_state.last_grid_size = (target_cols, target_rows);
+                    view_state.pending_resize = None;
+                } else {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                }
+            }
+            _ => {
+                view_state.pending_resize = Some(((target_cols, target_rows), now));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(85));
+            }
+        }
+    } else {
+        view_state.pending_resize = None;
     }
 
     let response = ui.interact(
@@ -153,7 +177,7 @@ pub fn render_terminal_view(
 
     // Renderizado del grid ANSI/TrueColor
     let Some(snap) = session.snapshot() else {
-        return;
+        return (target_cols, target_rows);
     };
 
     let painter = ui.painter_at(available);
@@ -373,6 +397,8 @@ pub fn render_terminal_view(
             TEXT_PRIMARY,
         );
     }
+
+    (target_cols, target_rows)
 }
 
 fn is_cell_selected(

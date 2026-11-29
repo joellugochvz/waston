@@ -43,6 +43,11 @@ mod tests {
             "debe responder al DSR ESC[6n] de ConPTY: {:?}",
             replies
         );
+        // Verificar modo DECTCEM SHOW_CURSOR (ESC[?25l oculta, ESC[?25h muestra)
+        emu.feed_bytes(b"\x1b[?25l");
+        assert!(!emu.snapshot().cursor_visible);
+        emu.feed_bytes(b"\x1b[?25h");
+        assert!(emu.snapshot().cursor_visible);
     }
 
     #[test]
@@ -52,6 +57,17 @@ mod tests {
         assert!(is_idle_shell_prompt("PS C:\\Users\\JOEL LUGO>"));
         assert!(is_idle_shell_prompt("C:\\Users\\JOEL LUGO>"));
         assert!(!is_idle_shell_prompt("PS C:\\Users\\JOEL> irm https://antigravity.google/cli/install.ps1 | iex"));
+
+        // Redibujado pasivo de ConPTY sin comando enviado ni subproceso NO debe disparar Working
+        let (st_passive, _) = infer_session_status(
+            false,
+            false,
+            false,
+            Duration::from_millis(100),
+            &["PS C:\\Users\\JOEL> echo hola".to_string()],
+            None,
+        );
+        assert_eq!(st_passive, SessionStatus::Done);
 
         let (st_work, _) = infer_session_status(
             true,

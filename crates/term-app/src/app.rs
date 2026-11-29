@@ -29,6 +29,7 @@ pub struct WastonApp {
     selected_agent: Option<String>,
     use_demo_override: Option<bool>,
     startup_error: Option<String>,
+    last_viewport_grid: (u16, u16),
 }
 
 impl WastonApp {
@@ -41,10 +42,21 @@ impl WastonApp {
             wake_ctx.request_repaint();
         });
 
+        // Estimar el tamaño inicial del viewport (1360x820 menos titlebar y sidebar) para minimizar resizes en el arranque de ConPTY
+        let init_cols = if config.sidebar_visible { 128 } else { 158 };
+        let init_rows = 41;
+
         let mut sessions = SessionManager::new(Arc::clone(&wake_ui), config.notifications_enabled);
         let initial_shell = resolve_shell_option(config.default_shell);
         let startup_error = sessions
-            .spawn_new_tab(Some(initial_shell), None, None, AgentKind::Shell)
+            .spawn_new_tab_with_size(
+                Some(initial_shell),
+                None,
+                None,
+                AgentKind::Shell,
+                init_cols,
+                init_rows,
+            )
             .err()
             .map(|e| e.to_string());
 
@@ -70,6 +82,7 @@ impl WastonApp {
             selected_agent: None,
             use_demo_override: if force_demo { Some(true) } else { None },
             startup_error,
+            last_viewport_grid: (init_cols, init_rows),
         }
     }
 
@@ -96,10 +109,15 @@ impl WastonApp {
 
     fn spawn_shell_tab(&mut self) {
         let shell = resolve_shell_option(self.config.default_shell);
-        if let Err(err) = self
-            .sessions
-            .spawn_new_tab(Some(shell), None, None, AgentKind::Shell)
-        {
+        let (cols, rows) = self.last_viewport_grid;
+        if let Err(err) = self.sessions.spawn_new_tab_with_size(
+            Some(shell),
+            None,
+            None,
+            AgentKind::Shell,
+            cols,
+            rows,
+        ) {
             self.startup_error = Some(err.to_string());
         } else {
             self.usage_open = false;
@@ -109,10 +127,15 @@ impl WastonApp {
 
     fn spawn_antigravity_tab(&mut self) {
         let shell = resolve_shell_option(self.config.default_shell);
-        if let Err(err) =
-            self.sessions
-                .spawn_new_tab(Some(shell), None, Some("agy"), AgentKind::Antigravity)
-        {
+        let (cols, rows) = self.last_viewport_grid;
+        if let Err(err) = self.sessions.spawn_new_tab_with_size(
+            Some(shell),
+            None,
+            Some("agy"),
+            AgentKind::Antigravity,
+            cols,
+            rows,
+        ) {
             self.startup_error = Some(err.to_string());
         } else {
             self.usage_open = false;
@@ -122,10 +145,15 @@ impl WastonApp {
 
     fn spawn_gemini_tab(&mut self) {
         let shell = resolve_shell_option(self.config.default_shell);
-        if let Err(err) =
-            self.sessions
-                .spawn_new_tab(Some(shell), None, Some("gemini"), AgentKind::GeminiCli)
-        {
+        let (cols, rows) = self.last_viewport_grid;
+        if let Err(err) = self.sessions.spawn_new_tab_with_size(
+            Some(shell),
+            None,
+            Some("gemini"),
+            AgentKind::GeminiCli,
+            cols,
+            rows,
+        ) {
             self.startup_error = Some(err.to_string());
         } else {
             self.usage_open = false;
@@ -342,7 +370,10 @@ impl eframe::App for WastonApp {
                             self.view_states.remove(&id);
                         }
                         SidebarAction::ReopenArchived(id) => {
-                            if let Err(err) = self.sessions.reopen_archived_session(id) {
+                            let (cols, rows) = self.last_viewport_grid;
+                            if let Err(err) =
+                                self.sessions.reopen_archived_session_with_size(id, cols, rows)
+                            {
                                 self.startup_error = Some(err.to_string());
                             } else {
                                 self.sidebar_state.show_archived = false;
@@ -397,7 +428,7 @@ impl eframe::App for WastonApp {
                     if let Some(active_id) = self.sessions.active_session_id() {
                         let view_state = self.view_states.entry(active_id).or_default();
                         if let Some(session) = self.sessions.active_session_mut() {
-                            render_terminal_view(
+                            self.last_viewport_grid = render_terminal_view(
                                 ui,
                                 session,
                                 view_state,

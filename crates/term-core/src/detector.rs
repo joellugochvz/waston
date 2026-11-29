@@ -168,8 +168,12 @@ pub fn infer_session_status(
     let last_line = recent_lines.last().map(String::as_str).unwrap_or("");
     let at_idle_prompt = is_idle_shell_prompt(last_line);
 
-    // Si hay salida muy reciente y no estamos ya de vuelta en el prompt vacío
-    if last_output_age < Duration::from_millis(2400) && !at_idle_prompt {
+    // Solo marcar "Trabajando" si realmente hay un subproceso o un comando enviado en curso
+    // (evita falsos positivos al escribir teclas o al redimensionar ConPTY).
+    if (has_child_process || command_pending)
+        && last_output_age < Duration::from_millis(2400)
+        && !at_idle_prompt
+    {
         let msg = if !tail_snippet.is_empty() {
             tail_snippet
         } else {

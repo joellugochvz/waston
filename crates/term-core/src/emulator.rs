@@ -210,7 +210,12 @@ impl TerminalEmulator {
 
         let cursor_point = grid.cursor.point;
         let cursor_row_i32 = cursor_point.line.0 + display_offset as i32;
-        let cursor_visible = display_offset == 0
+        let show_cursor_mode = self
+            .term
+            .mode()
+            .contains(alacritty_terminal::term::TermMode::SHOW_CURSOR);
+        let cursor_visible = show_cursor_mode
+            && display_offset == 0
             && cursor_row_i32 >= 0
             && (cursor_row_i32 as usize) < rows;
 
