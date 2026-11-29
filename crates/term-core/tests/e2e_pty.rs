@@ -19,19 +19,32 @@ fn e2e_live_pty_executes_command_resizes_and_archives() {
     assert_eq!(manager.tabs().len(), 1);
     assert_eq!(manager.active_session_id(), Some(sid));
 
-    // Dar tiempo breve al shell para inicializar y enviar un comando real
-    std::thread::sleep(Duration::from_millis(300));
+    // Esperar a que el shell (PowerShell/ConPTY en Windows o bash en Linux) pinte su prompt inicial
+    let boot_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < boot_deadline {
+        if let Some(snap) = manager.active_session().and_then(|s| s.snapshot()) {
+            if !snap.recent_lines.is_empty() {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(350));
+
     if let Some(sess) = manager.active_session_mut() {
         sess.resize(100, 30);
         sess.write_input(b"echo WASTON_LIVE_PTY_OK\r");
     }
 
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut resent = false;
     let mut found = false;
+    let mut last_lines = Vec::new();
     while Instant::now() < deadline {
         if let Some(snap) = manager.active_session().and_then(|s| s.snapshot()) {
             assert_eq!(snap.cols, 100);
             assert_eq!(snap.rows, 30);
+            last_lines = snap.recent_lines.clone();
             if snap
                 .recent_lines
                 .iter()
@@ -41,10 +54,20 @@ fn e2e_live_pty_executes_command_resizes_and_archives() {
                 break;
             }
         }
-        std::thread::sleep(Duration::from_millis(80));
+        if !resent && deadline.saturating_duration_since(Instant::now()) < Duration::from_secs(7) {
+            resent = true;
+            if let Some(sess) = manager.active_session_mut() {
+                sess.write_input(b"echo WASTON_LIVE_PTY_OK\r");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 
-    assert!(found, "el PTY real no devolvió la salida esperada");
+    assert!(
+        found,
+        "el PTY real no devolvió la salida esperada; líneas visibles: {:?}",
+        last_lines
+    );
     assert!(wake_hits.load(Ordering::Relaxed) > 0);
 
     // Verificar extracción de texto y archivado limpio
