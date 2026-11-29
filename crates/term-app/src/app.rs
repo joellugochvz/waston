@@ -108,7 +108,15 @@ impl WastonApp {
     }
 
     fn spawn_shell_tab(&mut self) {
-        let shell = resolve_shell_option(self.config.default_shell);
+        self.spawn_shell_tab_with_kind(self.config.default_shell);
+    }
+
+    fn spawn_shell_tab_with_kind(&mut self, kind: term_core::ShellKind) {
+        if self.config.default_shell != kind {
+            self.config.default_shell = kind;
+            self.config.save();
+        }
+        let shell = resolve_shell_option(kind);
         let (cols, rows) = self.last_viewport_grid;
         if let Err(err) = self.sessions.spawn_new_tab_with_size(
             Some(shell),
@@ -357,13 +365,11 @@ impl eframe::App for WastonApp {
                     &mut self.sidebar_state,
                 ) {
                     match act {
-                        SidebarAction::NewShellSession => self.spawn_shell_tab(),
+                        SidebarAction::OpenShellSession(kind) => {
+                            self.spawn_shell_tab_with_kind(kind);
+                        }
                         SidebarAction::NewAntigravitySession => self.spawn_antigravity_tab(),
                         SidebarAction::NewGeminiSession => self.spawn_gemini_tab(),
-                        SidebarAction::SetDefaultShell(kind) => {
-                            self.config.default_shell = kind;
-                            self.config.save();
-                        }
                         SidebarAction::FocusSession(id) => self.sessions.focus_session(id),
                         SidebarAction::ArchiveSession(id) => {
                             self.sessions.archive_session(id);
@@ -454,9 +460,20 @@ impl eframe::App for WastonApp {
                                 );
                                 ui.add_space(8.0);
                             }
-                            if ui.button("+  Nueva sesión (Ctrl+T)").clicked() {
-                                self.spawn_shell_tab();
-                            }
+                            ui.horizontal(|ui| {
+                                let total_w = 276.0;
+                                let pad = ((ui.available_width() - total_w) * 0.5).max(0.0);
+                                ui.add_space(pad);
+                                if ui.button("+ PowerShell").clicked() {
+                                    self.spawn_shell_tab_with_kind(term_core::ShellKind::PowerShell7);
+                                }
+                                if ui.button("+ CMD").clicked() {
+                                    self.spawn_shell_tab_with_kind(term_core::ShellKind::Cmd);
+                                }
+                                if ui.button("Antigravity").clicked() {
+                                    self.spawn_antigravity_tab();
+                                }
+                            });
                         });
                     }
                 });

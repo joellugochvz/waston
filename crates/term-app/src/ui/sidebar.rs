@@ -17,10 +17,9 @@ pub enum SidebarFilter {
 }
 
 pub enum SidebarAction {
-    NewShellSession,
+    OpenShellSession(ShellKind),
     NewAntigravitySession,
     NewGeminiSession,
-    SetDefaultShell(ShellKind),
     FocusSession(SessionId),
     ArchiveSession(SessionId),
     ReopenArchived(SessionId),
@@ -70,47 +69,39 @@ pub fn render_sidebar(
                 .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
-            // 1. Botón principal "Nueva sesión" + botón rápido Antigravity CLI (agy)
+            // 1. Botones directos de lanzamiento: PowerShell, CMD y Antigravity CLI (agy)
             ui.horizontal(|ui| {
-                let btn_w = ui.available_width() - 34.0;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(btn_w, 30.0), Sense::click());
-                let fill = if resp.hovered() { BG_ACTIVE } else { BG_CARD };
-                ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
-                ui.painter().rect_stroke(
-                    rect,
-                    CornerRadius::same(7),
-                    Stroke::new(1.0_f32, BORDER_SUBTLE),
-                    egui::StrokeKind::Inside,
+                let agy_w = 32.0;
+                let avail = (ui.available_width() - agy_w - 12.0).max(140.0);
+                let ps_w = (avail * 0.58).floor();
+                let cmd_w = (avail - ps_w).max(60.0);
+                let is_cmd_default = default_shell.is_cmd();
+
+                draw_launch_shell_button(
+                    ui,
+                    ps_w,
+                    "+ PowerShell",
+                    !is_cmd_default,
+                    "Abrir nueva terminal PowerShell",
+                    || {
+                        action = Some(SidebarAction::OpenShellSession(ShellKind::PowerShell7));
+                    },
                 );
-                ui.painter().text(
-                    Pos2::new(rect.min.x + 10.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    "+  Nueva sesión",
-                    egui::FontId::proportional(12.5),
-                    TEXT_PRIMARY,
+
+                draw_launch_shell_button(
+                    ui,
+                    cmd_w,
+                    "+ CMD",
+                    is_cmd_default,
+                    "Abrir nueva terminal CMD (Símbolo del sistema)",
+                    || {
+                        action = Some(SidebarAction::OpenShellSession(ShellKind::Cmd));
+                    },
                 );
-                ui.painter().text(
-                    Pos2::new(rect.max.x - 10.0, rect.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    "Ctrl+T",
-                    egui::FontId::proportional(10.5),
-                    TEXT_MUTED,
-                );
-                if resp.clicked() {
-                    action = Some(SidebarAction::NewShellSession);
-                }
-                resp.on_hover_text(format!(
-                    "Abrir nueva consola {} (Ctrl+T)",
-                    if default_shell.is_cmd() {
-                        "CMD"
-                    } else {
-                        "PowerShell"
-                    }
-                ));
 
                 // Lanzar Antigravity CLI (`agy`) directo
                 let (a_rect, a_resp) =
-                    ui.allocate_exact_size(Vec2::new(28.0, 30.0), Sense::click());
+                    ui.allocate_exact_size(Vec2::new(agy_w, 30.0), Sense::click());
                 ui.painter().rect_filled(
                     a_rect,
                     CornerRadius::same(7),
@@ -119,28 +110,21 @@ pub fn render_sidebar(
                 ui.painter().rect_stroke(
                     a_rect,
                     CornerRadius::same(7),
-                    Stroke::new(1.0_f32, BORDER_SUBTLE),
+                    Stroke::new(
+                        1.0_f32,
+                        if a_resp.hovered() {
+                            BORDER_STRONG
+                        } else {
+                            BORDER_SUBTLE
+                        },
+                    ),
                     egui::StrokeKind::Inside,
                 );
                 draw_agent_icon(ui.painter(), a_rect.center(), 5.8, AgentKind::Antigravity);
                 if a_resp.clicked() {
                     action = Some(SidebarAction::NewAntigravitySession);
                 }
-                a_resp.on_hover_text("Nueva sesión con Antigravity CLI (agy)");
-            });
-
-            ui.add_space(6.0);
-
-            // 2. Selector rápido PowerShell ↔ CMD para nuevas sesiones
-            ui.horizontal(|ui| {
-                let half_w = (ui.available_width() - 6.0) / 2.0;
-                let is_cmd = default_shell.is_cmd();
-                draw_shell_switch_pill(ui, half_w, "PowerShell", !is_cmd, || {
-                    action = Some(SidebarAction::SetDefaultShell(ShellKind::PowerShell7));
-                });
-                draw_shell_switch_pill(ui, half_w, "CMD", is_cmd, || {
-                    action = Some(SidebarAction::SetDefaultShell(ShellKind::Cmd));
-                });
+                a_resp.on_hover_text("Abrir nueva sesión con Antigravity CLI (agy)");
             });
 
             ui.add_space(6.0);
@@ -372,7 +356,7 @@ pub fn render_sidebar(
                     if quick_icon_button(ui, "Nueva consola (PowerShell / CMD)", |p, c| {
                         draw_agent_icon(p, c, 5.5, AgentKind::Shell);
                     }) {
-                        action = Some(SidebarAction::NewShellSession);
+                        action = Some(SidebarAction::OpenShellSession(default_shell));
                     }
                     if quick_icon_button(ui, "Abrir Uso de agentes (Ctrl+Shift+U)", |p, c| {
                         let base_y = c.y + 5.0;
@@ -702,39 +686,51 @@ fn render_archived_cards(
     }
 }
 
-fn draw_shell_switch_pill(
+fn draw_launch_shell_button(
     ui: &mut egui::Ui,
     width: f32,
     label: &str,
-    active: bool,
+    is_default: bool,
+    tooltip: &str,
     on_click: impl FnOnce(),
 ) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 23.0), Sense::click());
-    let fill = if active {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    let fill = if resp.hovered() {
         BG_ACTIVE
-    } else if resp.hovered() {
-        BG_HOVER
+    } else if is_default {
+        Color32::from_rgb(20, 22, 28)
     } else {
         BG_CARD
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+    let border = if resp.hovered() {
+        BORDER_STRONG
+    } else if is_default {
+        Color32::from_rgb(46, 62, 86)
+    } else {
+        BORDER_SUBTLE
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0_f32, if active { BORDER_STRONG } else { BORDER_SUBTLE }),
+        CornerRadius::same(7),
+        Stroke::new(1.0_f32, border),
         egui::StrokeKind::Inside,
     );
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(10.8),
-        if active { TEXT_PRIMARY } else { TEXT_MUTED },
+        egui::FontId::proportional(11.8),
+        if is_default || resp.hovered() {
+            TEXT_PRIMARY
+        } else {
+            TEXT_SECONDARY
+        },
     );
     if resp.clicked() {
         on_click();
     }
-    resp.on_hover_text(format!("Usar {label} al crear nuevas sesiones"));
+    resp.on_hover_text(tooltip);
 }
 
 fn draw_filter_pill(

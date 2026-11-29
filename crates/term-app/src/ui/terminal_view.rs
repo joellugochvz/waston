@@ -20,11 +20,16 @@ pub fn render_terminal_view(
     let available = ui.available_rect_before_wrap();
     let pad_x = 12.0;
     let pad_y = 8.0;
+    let ppp = ui.ctx().pixels_per_point().max(0.5);
+    let snap_px = |v: f32| (v * ppp).round() / ppp;
+
+    let inner_min_x = snap_px(available.min.x + pad_x);
+    let inner_min_y = snap_px(available.min.y + pad_y);
     let inner = Rect::from_min_max(
-        Pos2::new(available.min.x + pad_x, available.min.y + pad_y),
+        Pos2::new(inner_min_x, inner_min_y),
         Pos2::new(
-            (available.max.x - pad_x).max(available.min.x + pad_x + 40.0),
-            (available.max.y - pad_y).max(available.min.y + pad_y + 40.0),
+            (available.max.x - pad_x).max(inner_min_x + 40.0),
+            (available.max.y - pad_y).max(inner_min_y + 40.0),
         ),
     );
 
@@ -32,9 +37,23 @@ pub fn render_terminal_view(
     ui.painter().rect_filled(available, CornerRadius::ZERO, BG_TERMINAL);
 
     let font_id = FontId::monospace(font_size);
+    // Medir el avance real que aplica epaint (que redondea cada glifo a píxel físico)
+    // para que las columnas del grid y el cursor coincidan exactamente sin deriva horizontal.
     let (cell_w, cell_h) = ui.fonts(|f| {
-        let w = f.glyph_width(&font_id, 'M').max(6.0);
-        let h = (f.row_height(&font_id) * 1.15).max(12.0);
+        let sample = f.layout_no_wrap("MM".to_owned(), font_id.clone(), TEXT_PRIMARY);
+        let measured = sample
+            .rows
+            .first()
+            .and_then(|row| {
+                if row.glyphs.len() >= 2 {
+                    Some(row.glyphs[1].pos.x - row.glyphs[0].pos.x)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| f.glyph_width(&font_id, 'M'));
+        let w = snap_px(measured).max(6.0);
+        let h = snap_px(f.row_height(&font_id) * 1.15).max(12.0);
         (w, h)
     });
 
@@ -237,7 +256,8 @@ pub fn render_terminal_view(
             }
         }
 
-        // 2. Texto agrupado por color de primer plano contiguo
+        // 2. Texto agrupado por color de primer plano contiguo (solo ASCII en lote;
+        // los glifos no-ASCII se colocan por celda exacta para evitar deriva con fuentes fallback)
         let mut col = 0;
         while col < snap.cols {
             let cell = &snap.cells[row_offset + col];
@@ -248,17 +268,23 @@ pub fn render_terminal_view(
             let start_col = col;
             let fg = rgb_to_c32(cell.fg);
             let underline = cell.underline;
+            let is_ascii_run = cell.ch.is_ascii();
             let mut run = String::new();
             run.push(cell.ch);
             col += 1;
 
-            while col < snap.cols {
-                let next = &snap.cells[row_offset + col];
-                if rgb_to_c32(next.fg) != fg || next.underline != underline {
-                    break;
+            if is_ascii_run {
+                while col < snap.cols {
+                    let next = &snap.cells[row_offset + col];
+                    if !next.ch.is_ascii()
+                        || rgb_to_c32(next.fg) != fg
+                        || next.underline != underline
+                    {
+                        break;
+                    }
+                    run.push(next.ch);
+                    col += 1;
                 }
-                run.push(next.ch);
-                col += 1;
             }
 
             let trimmed_len = run.trim_end().len();
@@ -282,7 +308,7 @@ pub fn render_terminal_view(
         }
     }
 
-    // Cursor de bloque nítido
+    // Cursor de bloque nítido alineado exactamente a la celda activa
     if snap.cursor_visible {
         let cx = inner.min.x + snap.cursor_col as f32 * cell_w;
         let cy = inner.min.y + snap.cursor_row as f32 * cell_h;
