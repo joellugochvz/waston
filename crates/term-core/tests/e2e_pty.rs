@@ -1,0 +1,55 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use term_core::{AgentKind, SessionManager};
+
+#[test]
+fn e2e_live_pty_executes_command_resizes_and_archives() {
+    let wake_hits = Arc::new(AtomicUsize::new(0));
+    let wake_clone = Arc::clone(&wake_hits);
+    let wake_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        wake_clone.fetch_add(1, Ordering::Relaxed);
+    });
+
+    let mut manager = SessionManager::new(wake_ui, false);
+    let sid = manager
+        .spawn_new_tab(None, None, None, AgentKind::Shell)
+        .expect("debería abrir sesión PTY real");
+
+    assert_eq!(manager.tabs().len(), 1);
+    assert_eq!(manager.active_session_id(), Some(sid));
+
+    // Dar tiempo breve al shell para inicializar y enviar un comando real
+    std::thread::sleep(Duration::from_millis(300));
+    if let Some(sess) = manager.active_session_mut() {
+        sess.resize(100, 30);
+        sess.write_input(b"echo WASTON_LIVE_PTY_OK\r");
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut found = false;
+    while Instant::now() < deadline {
+        if let Some(snap) = manager.active_session().and_then(|s| s.snapshot()) {
+            assert_eq!(snap.cols, 100);
+            assert_eq!(snap.rows, 30);
+            if snap
+                .recent_lines
+                .iter()
+                .any(|line| line.contains("WASTON_LIVE_PTY_OK"))
+            {
+                found = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    assert!(found, "el PTY real no devolvió la salida esperada");
+    assert!(wake_hits.load(Ordering::Relaxed) > 0);
+
+    // Verificar extracción de texto y archivado limpio
+    manager.poll_statuses(true);
+    manager.archive_session(sid);
+    assert_eq!(manager.tabs().len(), 0);
+    assert_eq!(manager.archived_count(), 1);
+}

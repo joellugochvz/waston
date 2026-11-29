@@ -171,6 +171,60 @@ fn draw_sparkle_icon(painter: &egui::Painter, center: Pos2, r: f32, color: Color
     painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
+pub fn draw_search_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let c = Pos2::new(center.x - 1.2, center.y - 1.2);
+    painter.circle_stroke(c, 3.8, Stroke::new(1.3_f32, color));
+    painter.line_segment(
+        [
+            Pos2::new(c.x + 2.8, c.y + 2.8),
+            Pos2::new(center.x + 4.8, center.y + 4.8),
+        ],
+        Stroke::new(1.4_f32, color),
+    );
+}
+
+pub fn draw_archive_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let lid = Rect::from_center_size(Pos2::new(center.x, center.y - 3.2), Vec2::new(11.0, 2.8));
+    let body = Rect::from_center_size(Pos2::new(center.x, center.y + 1.8), Vec2::new(9.6, 6.8));
+    painter.rect_stroke(
+        lid,
+        CornerRadius::same(1),
+        Stroke::new(1.1_f32, color),
+        egui::StrokeKind::Inside,
+    );
+    painter.rect_stroke(
+        body,
+        CornerRadius::same(1),
+        Stroke::new(1.1_f32, color),
+        egui::StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x - 2.0, center.y + 1.4),
+            Pos2::new(center.x + 2.0, center.y + 1.4),
+        ],
+        Stroke::new(1.1_f32, color),
+    );
+}
+
+pub fn draw_chevron_icon(painter: &egui::Painter, center: Pos2, expanded: bool, color: Color32) {
+    let pts = if expanded {
+        [
+            Pos2::new(center.x - 3.5, center.y - 1.5),
+            Pos2::new(center.x, center.y + 2.2),
+            Pos2::new(center.x + 3.5, center.y - 1.5),
+        ]
+    } else {
+        [
+            Pos2::new(center.x - 1.5, center.y - 3.5),
+            Pos2::new(center.x + 2.2, center.y),
+            Pos2::new(center.x - 1.5, center.y + 3.5),
+        ]
+    };
+    painter.line_segment([pts[0], pts[1]], Stroke::new(1.3_f32, color));
+    painter.line_segment([pts[1], pts[2]], Stroke::new(1.3_f32, color));
+}
+
 /// Genera un ícono vectorial 32×32 limpio para la barra de tareas y Alt+Tab de Windows.
 pub fn waston_app_icon() -> egui::IconData {
     let size = 32usize;

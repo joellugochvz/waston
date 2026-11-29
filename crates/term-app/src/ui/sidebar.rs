@@ -1,6 +1,6 @@
 use crate::theme::{
-    draw_agent_icon, status_color, ACCENT_BLUE, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER,
-    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    draw_agent_icon, draw_archive_icon, draw_search_icon, status_color, ACCENT_BLUE, BG_ACTIVE,
+    BG_CARD, BG_CHROME, BG_HOVER, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::BTreeMap;
@@ -131,18 +131,15 @@ pub fn render_sidebar(
                 .inner_margin(egui::Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("⌕")
-                                .size(13.0)
-                                .color(TEXT_MUTED),
-                        );
+                        let (icon_r, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+                        draw_search_icon(ui.painter(), icon_r.center(), TEXT_MUTED);
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut state.search_query)
                                 .hint_text(
                                     egui::RichText::new("Buscar agentes").color(TEXT_MUTED),
                                 )
                                 .frame(false)
-                                .desired_width(ui.available_width() - 36.0),
+                                .desired_width(ui.available_width() - 38.0),
                         );
                         if state.focus_search {
                             edit.request_focus();
@@ -396,10 +393,15 @@ pub fn render_sidebar(
                     ui.painter()
                         .rect_filled(arch_row, CornerRadius::same(6), BG_HOVER);
                 }
+                draw_archive_icon(
+                    ui.painter(),
+                    Pos2::new(arch_row.min.x + 14.0, arch_row.center().y),
+                    TEXT_SECONDARY,
+                );
                 ui.painter().text(
-                    Pos2::new(arch_row.min.x + 8.0, arch_row.center().y),
+                    Pos2::new(arch_row.min.x + 28.0, arch_row.center().y),
                     egui::Align2::LEFT_CENTER,
-                    "▤  Archivadas",
+                    "Archivadas",
                     egui::FontId::proportional(12.0),
                     TEXT_SECONDARY,
                 );
@@ -497,14 +499,14 @@ fn draw_filter_pill(
     let mut text_x = rect.center().x;
     if let Some(dot) = dot_color {
         ui.painter()
-            .circle_filled(Pos2::new(rect.min.x + 8.0, rect.center().y), 2.5, dot);
-        text_x += 4.0;
+            .circle_filled(Pos2::new(rect.min.x + 6.5, rect.center().y), 2.4, dot);
+        text_x += 4.5;
     }
     ui.painter().text(
         Pos2::new(text_x, rect.center().y),
         egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(11.0),
+        egui::FontId::proportional(10.5),
         if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
     );
 

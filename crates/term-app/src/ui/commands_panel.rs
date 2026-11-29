@@ -1,6 +1,7 @@
 use crate::theme::{
-    ACCENT_BLUE, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_TERMINAL, BORDER_STRONG,
-    BORDER_SUBTLE, DELTA_POS_TEXT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    draw_chevron_icon, draw_search_icon, ACCENT_BLUE, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER,
+    BG_TERMINAL, BORDER_STRONG, BORDER_SUBTLE, DELTA_POS_TEXT, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 use eframe::egui::{self, Color32, CornerRadius, FontId, Sense, Stroke, Vec2};
 use term_core::{filter_quick_commands, CommandCategory};
@@ -108,7 +109,9 @@ pub fn render_commands_panel(
                 .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("⌕").size(13.0).color(TEXT_MUTED));
+                        let (icon_r, _) =
+                            ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+                        draw_search_icon(ui.painter(), icon_r.center(), TEXT_MUTED);
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut state.search_query)
                                 .hint_text(
@@ -263,7 +266,7 @@ pub fn render_commands_panel(
                                     if cmd.safe_to_run {
                                         let run_resp = ui.add(
                                             egui::Button::new(
-                                                egui::RichText::new("Ejecutar ↵")
+                                                egui::RichText::new("Ejecutar")
                                                     .size(11.0)
                                                     .color(DELTA_POS_TEXT),
                                             )
@@ -292,7 +295,7 @@ pub fn render_commands_panel(
                                                 .as_ref()
                                                 .is_some_and(|(t, _)| t == cmd.example);
                                             let copy_label =
-                                                if is_copied { "Copiado ✓" } else { "Copiar" };
+                                                if is_copied { "Copiado" } else { "Copiar" };
                                             let copy_resp = ui.add(
                                                 egui::Button::new(
                                                     egui::RichText::new(copy_label)
@@ -353,23 +356,30 @@ pub fn render_commands_panel(
                     ui.add_space(4.0);
                 }
 
-                let toggle_label = if state.show_shortcuts {
-                    "▾  Trucos de teclado PowerShell"
-                } else {
-                    "▸  Trucos de teclado PowerShell"
-                };
-                if ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new(toggle_label)
-                                .size(11.5)
-                                .color(TEXT_SECONDARY),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE),
-                    )
-                    .clicked()
-                {
+                let (row_r, row_resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+                if row_resp.hovered() {
+                    ui.painter()
+                        .rect_filled(row_r, CornerRadius::same(5), BG_HOVER);
+                }
+                draw_chevron_icon(
+                    ui.painter(),
+                    egui::Pos2::new(row_r.min.x + 10.0, row_r.center().y),
+                    state.show_shortcuts,
+                    TEXT_SECONDARY,
+                );
+                ui.painter().text(
+                    egui::Pos2::new(row_r.min.x + 22.0, row_r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "Trucos de teclado PowerShell",
+                    FontId::proportional(11.5),
+                    if row_resp.hovered() {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_SECONDARY
+                    },
+                );
+                if row_resp.clicked() {
                     state.show_shortcuts = !state.show_shortcuts;
                 }
             });

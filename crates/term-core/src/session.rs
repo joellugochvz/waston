@@ -462,14 +462,18 @@ impl SessionManager {
                     sess.title = agent.display_name().to_string();
                 }
             } else if let Some(ref title) = osc_title {
-                let lower = title.to_lowercase();
-                if lower.contains("gemini") {
-                    sess.agent_kind = AgentKind::GeminiCli;
-                } else if lower.contains("antigravity") {
-                    sess.agent_kind = AgentKind::Antigravity;
-                }
-                if !title.trim().is_empty() && title.len() <= 48 {
-                    sess.title = title.trim().to_string();
+                let trimmed = title.trim();
+                let is_shell_prompt = trimmed.contains('@') && trimmed.contains(':');
+                if !is_shell_prompt {
+                    let lower = trimmed.to_lowercase();
+                    if lower.contains("gemini") {
+                        sess.agent_kind = AgentKind::GeminiCli;
+                    } else if lower.contains("antigravity") {
+                        sess.agent_kind = AgentKind::Antigravity;
+                    }
+                    if !trimmed.is_empty() && trimmed.len() <= 48 {
+                        sess.title = trimmed.to_string();
+                    }
                 }
             }
 

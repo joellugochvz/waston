@@ -266,19 +266,27 @@ pub fn render_usage_overlay(
 
                     // 3. FILA CENTRAL: TOKENS POR DÍA (izquierda) + CUÁNDO TRABAJAN (derecha)
                     let mid_gap = 28.0;
-                    let left_w = ((total_w - mid_gap) * 0.56).max(260.0);
+                    let left_w = ((total_w - mid_gap) * 0.55).max(260.0);
                     let right_w = ((total_w - mid_gap) - left_w).max(240.0);
 
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = mid_gap;
 
-                        ui.allocate_ui(Vec2::new(left_w, 195.0), |ui| {
-                            draw_tokens_by_day_section(ui, st, left_w);
-                        });
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(left_w, 195.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                draw_tokens_by_day_section(ui, st, left_w);
+                            },
+                        );
 
-                        ui.allocate_ui(Vec2::new(right_w, 195.0), |ui| {
-                            draw_heatmap_section(ui, st, right_w);
-                        });
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(right_w, 195.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                draw_heatmap_section(ui, st, right_w);
+                            },
+                        );
                     });
 
                     ui.add_space(26.0);
@@ -290,15 +298,24 @@ pub fn render_usage_overlay(
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = bot_gap;
 
-                        ui.allocate_ui(Vec2::new(col_w, 260.0), |ui| {
-                            draw_models_section(ui, st, col_w);
-                        });
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(col_w, 260.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                draw_models_section(ui, st, col_w);
+                            },
+                        );
 
-                        ui.allocate_ui(Vec2::new(col_w, 260.0), |ui| {
-                            if let Some(clicked_agent) = draw_agents_section(ui, st, col_w) {
-                                action = Some(UsageOverlayAction::ToggleAgentFilter(clicked_agent));
-                            }
-                        });
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(col_w, 260.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                if let Some(clicked_agent) = draw_agents_section(ui, st, col_w) {
+                                    action =
+                                        Some(UsageOverlayAction::ToggleAgentFilter(clicked_agent));
+                                }
+                            },
+                        );
                     });
                 });
         });
@@ -821,7 +838,13 @@ fn draw_models_section(ui: &mut egui::Ui, st: &DashboardStats, width: f32) {
         let (r, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
         let p = ui.painter();
         draw_vendor_icon(p, Pos2::new(r.min.x + 8.0, r.center().y), 4.8, &row.vendor);
-        let clipped_name: String = row.model.chars().take(20).collect();
+        let clipped_name: String = if row.model.chars().count() > 24 {
+            let mut s: String = row.model.chars().take(23).collect();
+            s.push('…');
+            s
+        } else {
+            row.model.clone()
+        };
         p.text(
             Pos2::new(r.min.x + 20.0, r.center().y),
             egui::Align2::LEFT_CENTER,
