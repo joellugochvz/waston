@@ -50,6 +50,7 @@ pub struct RenderSnapshot {
 pub struct TermEventsState {
     pub title: Option<String>,
     pub bell_count: u64,
+    pub pty_writes: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -64,6 +65,7 @@ impl EventListener for WastonListener {
                 Event::Title(t) => guard.title = Some(t),
                 Event::ResetTitle => guard.title = None,
                 Event::Bell => guard.bell_count = guard.bell_count.saturating_add(1),
+                Event::PtyWrite(text) => guard.pty_writes.push(text),
                 _ => {}
             }
         }
@@ -147,6 +149,14 @@ impl TerminalEmulator {
             .lock()
             .map(|g| (g.title.clone(), g.bell_count))
             .unwrap_or((None, 0))
+    }
+
+    pub fn take_pty_writes(&self) -> Vec<String> {
+        self.listener
+            .state
+            .lock()
+            .map(|mut g| std::mem::take(&mut g.pty_writes))
+            .unwrap_or_default()
     }
 
     pub fn snapshot(&self) -> RenderSnapshot {

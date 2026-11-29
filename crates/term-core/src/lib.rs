@@ -31,6 +31,15 @@ mod tests {
         assert_eq!(snap.cells[0].ch, 'H');
         assert_eq!(snap.cells[0].fg, Rgb::new(79, 140, 255));
         assert!(snap.recent_lines.iter().any(|l| l.contains("Hola Waston")));
+
+        // Verificar respuesta DSR (ESC[6n]) requerida por Windows ConPTY / PowerShell PSReadLine
+        emu.feed_bytes(b"\x1b[6n");
+        let replies = emu.take_pty_writes();
+        assert!(
+            replies.iter().any(|r| r.starts_with("\x1b[") && r.ends_with('R')),
+            "debe responder al DSR ESC[6n] de ConPTY: {:?}",
+            replies
+        );
     }
 
     #[test]

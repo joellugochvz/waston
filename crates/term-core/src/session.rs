@@ -56,7 +56,7 @@ struct LiveRuntime {
     last_output: Arc<Mutex<Instant>>,
     exited: Arc<Mutex<bool>>,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
     shell_pid: Option<u32>,
 }
@@ -109,14 +109,18 @@ impl TerminalSession {
             .spawn_command(cmd)
             .with_context(|| format!("no se pudo iniciar {:?}", shell.program))?;
         let shell_pid = child.process_id();
+        // Liberar el extremo slave de inmediato para evitar bloqueos de EOF en ConPTY/Unix PTY
+        drop(pair.slave);
 
         let mut reader = pair.master.try_clone_reader()?;
-        let mut writer = pair.master.take_writer()?;
+        let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
 
         if let Some(init_cmd) = initial_command {
             let line = format!("{init_cmd}\r\n");
-            let _ = writer.write_all(line.as_bytes());
-            let _ = writer.flush();
+            if let Ok(mut w) = writer.lock() {
+                let _ = w.write_all(line.as_bytes());
+                let _ = w.flush();
+            }
         }
 
         let emulator = Arc::new(Mutex::new(TerminalEmulator::new(
@@ -129,6 +133,7 @@ impl TerminalSession {
         let emu_bg = Arc::clone(&emulator);
         let out_bg = Arc::clone(&last_output);
         let exit_bg = Arc::clone(&exited);
+        let writer_bg = Arc::clone(&writer);
 
         thread::Builder::new()
             .name("waston-pty-reader".to_string())
@@ -138,8 +143,19 @@ impl TerminalSession {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
-                            if let Ok(mut emu) = emu_bg.lock() {
+                            let pty_replies = if let Ok(mut emu) = emu_bg.lock() {
                                 emu.feed_bytes(&buf[..n]);
+                                emu.take_pty_writes()
+                            } else {
+                                Vec::new()
+                            };
+                            if !pty_replies.is_empty() {
+                                if let Ok(mut w) = writer_bg.lock() {
+                                    for reply in pty_replies {
+                                        let _ = w.write_all(reply.as_bytes());
+                                    }
+                                    let _ = w.flush();
+                                }
                             }
                             if let Ok(mut ts) = out_bg.lock() {
                                 *ts = Instant::now();
@@ -189,8 +205,10 @@ impl TerminalSession {
 
     pub fn write_input(&mut self, bytes: &[u8]) {
         if let Some(rt) = &mut self.runtime {
-            let _ = rt.writer.write_all(bytes);
-            let _ = rt.writer.flush();
+            if let Ok(mut w) = rt.writer.lock() {
+                let _ = w.write_all(bytes);
+                let _ = w.flush();
+            }
             if let Ok(mut emu) = rt.emulator.lock() {
                 emu.scroll_to_bottom();
             }
