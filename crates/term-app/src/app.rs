@@ -1,4 +1,3 @@
-use crate::config::WastonConfig;
 use crate::theme::{apply_waston_theme, BG_ROOT, TEXT_MUTED, TEXT_PRIMARY};
 use crate::ui::sidebar::{render_sidebar, SidebarAction, SidebarState};
 use crate::ui::terminal_view::{render_terminal_view, TerminalViewState};
@@ -7,7 +6,7 @@ use crate::ui::usage_overlay::{render_usage_overlay, UsageOverlayAction};
 use eframe::egui::{self, Key, ResizeDirection, ViewportCommand};
 use std::collections::HashMap;
 use std::sync::Arc;
-use term_core::{AgentKind, SessionId, SessionManager};
+use term_core::{AgentKind, SessionId, SessionManager, WastonConfig};
 use term_telemetry::{
     spawn_telemetry_engine, DashboardStats, TelemetryCommand, TelemetryHandle, TelemetryUpdate,
     TimeRange,

@@ -1,7 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod config;
 mod theme;
 mod ui;
 
@@ -9,6 +8,19 @@ use app::WastonApp;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("waston {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "Waston {} — Terminal nativa de Windows en Rust con panel Uso de agentes\n\nOpciones:\n  --demo       Iniciar con datos de ejemplo en el panel Uso de agentes\n  -V, --version Mostrar versión\n  -h, --help    Mostrar esta ayuda",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -16,7 +28,7 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
-    let force_demo = std::env::args().any(|a| a == "--demo");
+    let force_demo = args.iter().any(|a| a == "--demo");
 
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,

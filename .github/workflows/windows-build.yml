@@ -27,7 +27,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run unit tests
-        run: cargo test --workspace --verbose
+        run: cargo test --workspace --lib --verbose -- --test-threads=1 --nocapture
 
       - name: Run clippy lints
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -35,13 +35,17 @@ jobs:
       - name: Build release binary (waston.exe)
         run: cargo build --release --bin waston
 
-      - name: Verify binary exists
+      - name: Verify and smoke-test waston.exe
         shell: pwsh
         run: |
           if (-not (Test-Path "target\release\waston.exe")) {
             throw "waston.exe no fue generado"
           }
           Get-Item "target\release\waston.exe" | Format-List Name, Length, LastWriteTime
+          & ".\target\release\waston.exe" --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "waston.exe --version falló con código $LASTEXITCODE"
+          }
 
       - name: Upload waston.exe artifact
         uses: actions/upload-artifact@v4

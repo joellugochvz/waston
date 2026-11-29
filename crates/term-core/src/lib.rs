@@ -1,9 +1,11 @@
+pub mod config;
 pub mod detector;
 pub mod emulator;
 pub mod notify_os;
 pub mod pty;
 pub mod session;
 
+pub use config::WastonConfig;
 pub use detector::{AgentKind, SessionStatus};
 pub use emulator::{RenderCell, RenderSnapshot, Rgb, TerminalEmulator, DEFAULT_BG, DEFAULT_FG};
 pub use pty::{available_shells, detect_default_shell, detect_project_name, ShellKind, ShellOption};

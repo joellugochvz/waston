@@ -76,4 +76,3 @@ mod tests {
         assert_eq!(parsed.extra_log_paths.len(), 1);
     }
 }
-
