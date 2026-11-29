@@ -375,7 +375,7 @@ pub fn render_sidebar(
                     }
                     if quick_icon_button(
                         ui,
-                        "Comandos rápidos PowerShell (Ctrl+Shift+K / F1)",
+                        "Comandos rápidos PowerShell y CMD (Ctrl+Shift+K / F1)",
                         |p, c| {
                             p.text(
                                 c,

@@ -95,13 +95,26 @@ impl WastonApp {
     }
 
     fn toggle_commands_panel(&mut self) {
+        let sync_shell = |sessions: &SessionManager, state: &mut CommandsPanelState| {
+            let is_cmd = sessions
+                .active_session()
+                .is_some_and(|s| s.shell_kind.is_cmd());
+            state.shell_filter = if is_cmd {
+                term_core::CommandShellFilter::Cmd
+            } else {
+                term_core::CommandShellFilter::PowerShell
+            };
+        };
+
         if self.usage_open {
             self.usage_open = false;
             self.commands_open = true;
+            sync_shell(&self.sessions, &mut self.commands_state);
             self.commands_state.focus_search = true;
         } else {
             self.commands_open = !self.commands_open;
             if self.commands_open {
+                sync_shell(&self.sessions, &mut self.commands_state);
                 self.commands_state.focus_search = true;
             }
         }

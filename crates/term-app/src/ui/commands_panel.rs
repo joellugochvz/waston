@@ -1,10 +1,10 @@
 use crate::theme::{
     draw_chevron_icon, draw_search_icon, ACCENT_BLUE, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER,
-    BG_TERMINAL, BORDER_STRONG, BORDER_SUBTLE, DELTA_POS_TEXT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    BG_TERMINAL, BORDER_STRONG, BORDER_SUBTLE, DELTA_POS_TEXT, STATUS_WORKING, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use eframe::egui::{self, Color32, CornerRadius, FontId, Sense, Stroke, Vec2};
-use term_core::{filter_quick_commands, CommandCategory};
+use term_core::{filter_quick_commands, CommandCategory, CommandShell, CommandShellFilter};
 
 pub enum CommandsPanelAction {
     Close,
@@ -16,6 +16,7 @@ pub enum CommandsPanelAction {
 
 pub struct CommandsPanelState {
     pub search_query: String,
+    pub shell_filter: CommandShellFilter,
     pub category: CommandCategory,
     pub focus_search: bool,
     pub show_shortcuts: bool,
@@ -26,6 +27,7 @@ impl Default for CommandsPanelState {
     fn default() -> Self {
         Self {
             search_query: String::new(),
+            shell_filter: CommandShellFilter::PowerShell,
             category: CommandCategory::All,
             focus_search: false,
             show_shortcuts: false,
@@ -66,7 +68,7 @@ pub fn render_commands_panel(
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
-                        egui::RichText::new("Referencia PowerShell · clic para insertar")
+                        egui::RichText::new("Referencia PowerShell y CMD · clic para insertar")
                             .size(11.0)
                             .color(TEXT_MUTED),
                     );
@@ -99,7 +101,51 @@ pub fn render_commands_panel(
                 });
             });
 
-            ui.add_space(10.0);
+            ui.add_space(9.0);
+
+            // Selector de consola: PowerShell | CMD | Todos
+            ui.horizontal(|ui| {
+                let pill_w = ((ui.available_width() - 12.0) / 3.0).max(70.0);
+                for shell_f in CommandShellFilter::ALL_FILTERS {
+                    let active = state.shell_filter == shell_f;
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(pill_w, 25.0), Sense::click());
+                    let fill = if active {
+                        BG_ACTIVE
+                    } else if resp.hovered() {
+                        BG_HOVER
+                    } else {
+                        BG_CARD
+                    };
+                    let stroke = if active {
+                        match shell_f {
+                            CommandShellFilter::Cmd => Color32::from_rgb(120, 86, 36),
+                            _ => BORDER_STRONG,
+                        }
+                    } else {
+                        BORDER_SUBTLE
+                    };
+                    ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+                    ui.painter().rect_stroke(
+                        rect,
+                        CornerRadius::same(6),
+                        Stroke::new(1.0_f32, stroke),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        shell_f.label_es(),
+                        FontId::proportional(11.3),
+                        if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
+                    );
+                    if resp.clicked() {
+                        state.shell_filter = shell_f;
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
 
             // Buscador instantáneo
             egui::Frame::NONE
@@ -115,7 +161,7 @@ pub fn render_commands_panel(
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut state.search_query)
                                 .hint_text(
-                                    egui::RichText::new("Buscar: instalar, carpeta, borrar, git…")
+                                    egui::RichText::new("Buscar: dir, instalar, carpeta, borrar, git…")
                                         .color(TEXT_MUTED),
                                 )
                                 .frame(false)
@@ -171,8 +217,9 @@ pub fn render_commands_panel(
             ui.add_space(6.0);
 
             // Lista de comandos filtrados
-            let filtered = filter_quick_commands(state.category, &state.search_query);
-            let footer_h = if state.show_shortcuts { 150.0 } else { 32.0 };
+            let filtered =
+                filter_quick_commands(state.shell_filter, state.category, &state.search_query);
+            let footer_h = if state.show_shortcuts { 172.0 } else { 36.0 };
             let list_h = (ui.available_height() - footer_h).max(120.0);
 
             egui::ScrollArea::vertical()
@@ -197,7 +244,7 @@ pub fn render_commands_panel(
                             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                             .inner_margin(egui::Margin::symmetric(10, 8))
                             .show(ui, |ui| {
-                                // Título + categoría
+                                // Título + insignia de shell (PS / CMD / PS·CMD) + categoría
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         egui::RichText::new(cmd.title)
@@ -213,6 +260,30 @@ pub fn render_commands_panel(
                                                     .size(10.0)
                                                     .color(TEXT_MUTED),
                                             );
+                                            let (badge_bg, badge_fg) = match cmd.shell {
+                                                CommandShell::PowerShell => (
+                                                    Color32::from_rgb(20, 32, 52),
+                                                    ACCENT_BLUE,
+                                                ),
+                                                CommandShell::Cmd => (
+                                                    Color32::from_rgb(46, 34, 18),
+                                                    STATUS_WORKING,
+                                                ),
+                                                CommandShell::Both => {
+                                                    (Color32::from_rgb(24, 24, 32), TEXT_SECONDARY)
+                                                }
+                                            };
+                                            egui::Frame::NONE
+                                                .fill(badge_bg)
+                                                .corner_radius(CornerRadius::same(4))
+                                                .inner_margin(egui::Margin::symmetric(5, 1))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(cmd.shell.badge())
+                                                            .font(FontId::monospace(9.2))
+                                                            .color(badge_fg),
+                                                    );
+                                                });
                                         },
                                     );
                                 });
@@ -324,65 +395,84 @@ pub fn render_commands_panel(
                     }
                 });
 
-            // Pie fijo colapsable: trucos de teclado de PowerShell
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                if state.show_shortcuts {
-                    egui::Frame::NONE
-                        .fill(BG_CARD)
-                        .corner_radius(CornerRadius::same(7))
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .inner_margin(egui::Margin::symmetric(10, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            for (key, desc) in [
+            // Pie fijo colapsable: trucos de teclado (adaptado a PowerShell o CMD)
+            let is_cmd_view = state.shell_filter == CommandShellFilter::Cmd;
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(2.0);
+
+            let (row_r, row_resp) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+            if row_resp.hovered() {
+                ui.painter()
+                    .rect_filled(row_r, CornerRadius::same(5), BG_HOVER);
+            }
+            draw_chevron_icon(
+                ui.painter(),
+                egui::Pos2::new(row_r.min.x + 10.0, row_r.center().y),
+                state.show_shortcuts,
+                TEXT_SECONDARY,
+            );
+            let footer_label = if is_cmd_view {
+                "Trucos de teclado CMD"
+            } else {
+                "Trucos de teclado PowerShell"
+            };
+            ui.painter().text(
+                egui::Pos2::new(row_r.min.x + 22.0, row_r.center().y),
+                egui::Align2::LEFT_CENTER,
+                footer_label,
+                FontId::proportional(11.5),
+                if row_resp.hovered() {
+                    TEXT_PRIMARY
+                } else {
+                    TEXT_SECONDARY
+                },
+            );
+            if row_resp.clicked() {
+                state.show_shortcuts = !state.show_shortcuts;
+            }
+
+            if state.show_shortcuts {
+                ui.add_space(4.0);
+                egui::Frame::NONE
+                    .fill(BG_CARD)
+                    .corner_radius(CornerRadius::same(7))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let shortcuts: [(&str, &str); 5] = if is_cmd_view {
+                            [
+                                ("Tab", "Autocompleta archivos y carpetas"),
+                                ("↑ / ↓", "Recorre tu historial de comandos"),
+                                ("F7", "Abre historial visual de comandos CMD"),
+                                ("Ctrl+C", "Detiene un comando en curso"),
+                                ("Ctrl+Shift+U", "Abrir panel Uso de agentes"),
+                            ]
+                        } else {
+                            [
                                 ("Tab", "Autocompleta carpetas y comandos"),
                                 ("↑ / ↓", "Recorre tu historial de comandos"),
                                 ("Ctrl+R", "Busca en comandos anteriores"),
                                 ("Ctrl+C", "Detiene un comando en curso"),
                                 ("Ctrl+Shift+U", "Abrir panel Uso de agentes"),
-                            ] {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(key)
-                                            .font(FontId::monospace(10.5))
-                                            .color(ACCENT_BLUE),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(desc).size(10.8).color(TEXT_SECONDARY),
-                                    );
-                                });
-                            }
-                        });
-                    ui.add_space(4.0);
-                }
-
-                let (row_r, row_resp) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
-                if row_resp.hovered() {
-                    ui.painter()
-                        .rect_filled(row_r, CornerRadius::same(5), BG_HOVER);
-                }
-                draw_chevron_icon(
-                    ui.painter(),
-                    egui::Pos2::new(row_r.min.x + 10.0, row_r.center().y),
-                    state.show_shortcuts,
-                    TEXT_SECONDARY,
-                );
-                ui.painter().text(
-                    egui::Pos2::new(row_r.min.x + 22.0, row_r.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    "Trucos de teclado PowerShell",
-                    FontId::proportional(11.5),
-                    if row_resp.hovered() {
-                        TEXT_PRIMARY
-                    } else {
-                        TEXT_SECONDARY
-                    },
-                );
-                if row_resp.clicked() {
-                    state.show_shortcuts = !state.show_shortcuts;
-                }
-            });
+                            ]
+                        };
+                        for (key, desc) in shortcuts {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(key)
+                                        .font(FontId::monospace(10.5))
+                                        .color(ACCENT_BLUE),
+                                );
+                                ui.label(
+                                    egui::RichText::new(desc).size(10.8).color(TEXT_SECONDARY),
+                                );
+                            });
+                        }
+                    });
+            }
         });
 
     action

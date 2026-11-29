@@ -289,7 +289,7 @@ pub fn render_titlebar(
             if cmd_resp.clicked() {
                 action = Some(TitlebarAction::ToggleCommandsPanel);
             }
-            cmd_resp.on_hover_text("Librería de comandos rápidos PowerShell (Ctrl+Shift+K / F1)");
+            cmd_resp.on_hover_text("Librería de comandos rápidos PowerShell y CMD (Ctrl+Shift+K / F1)");
 
             let stats_rect = Rect::from_center_size(
                 Pos2::new(tools_rect.min.x + 54.0, tools_rect.center().y),

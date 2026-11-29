@@ -6,7 +6,10 @@ pub mod notify_os;
 pub mod pty;
 pub mod session;
 
-pub use commands::{filter_quick_commands, CommandCategory, QuickCommand, QUICK_COMMANDS};
+pub use commands::{
+    filter_quick_commands, CommandCategory, CommandShell, CommandShellFilter, QuickCommand,
+    QUICK_COMMANDS,
+};
 pub use config::WastonConfig;
 pub use detector::{AgentKind, SessionStatus};
 pub use emulator::{RenderCell, RenderSnapshot, Rgb, TerminalEmulator, DEFAULT_BG, DEFAULT_FG};
