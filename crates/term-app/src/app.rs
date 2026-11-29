@@ -7,7 +7,9 @@ use crate::ui::usage_overlay::{render_usage_overlay, UsageOverlayAction};
 use eframe::egui::{self, Key, ResizeDirection, ViewportCommand};
 use std::collections::HashMap;
 use std::sync::Arc;
-use term_core::{AgentKind, SessionId, SessionManager, WastonConfig};
+use term_core::{
+    resolve_shell_option, AgentKind, SessionId, SessionManager, SessionStatus, WastonConfig,
+};
 use term_telemetry::{
     spawn_telemetry_engine, DashboardStats, TelemetryCommand, TelemetryHandle, TelemetryUpdate,
     TimeRange,
@@ -40,8 +42,9 @@ impl WastonApp {
         });
 
         let mut sessions = SessionManager::new(Arc::clone(&wake_ui), config.notifications_enabled);
+        let initial_shell = resolve_shell_option(config.default_shell);
         let startup_error = sessions
-            .spawn_new_tab(None, None, None, AgentKind::Shell)
+            .spawn_new_tab(Some(initial_shell), None, None, AgentKind::Shell)
             .err()
             .map(|e| e.to_string());
 
@@ -92,24 +95,41 @@ impl WastonApp {
     }
 
     fn spawn_shell_tab(&mut self) {
+        let shell = resolve_shell_option(self.config.default_shell);
         if let Err(err) = self
             .sessions
-            .spawn_new_tab(None, None, None, AgentKind::Shell)
+            .spawn_new_tab(Some(shell), None, None, AgentKind::Shell)
         {
             self.startup_error = Some(err.to_string());
         } else {
             self.usage_open = false;
+            self.sidebar_state.show_archived = false;
+        }
+    }
+
+    fn spawn_antigravity_tab(&mut self) {
+        let shell = resolve_shell_option(self.config.default_shell);
+        if let Err(err) =
+            self.sessions
+                .spawn_new_tab(Some(shell), None, Some("agy"), AgentKind::Antigravity)
+        {
+            self.startup_error = Some(err.to_string());
+        } else {
+            self.usage_open = false;
+            self.sidebar_state.show_archived = false;
         }
     }
 
     fn spawn_gemini_tab(&mut self) {
+        let shell = resolve_shell_option(self.config.default_shell);
         if let Err(err) =
             self.sessions
-                .spawn_new_tab(None, None, Some("gemini"), AgentKind::GeminiCli)
+                .spawn_new_tab(Some(shell), None, Some("gemini"), AgentKind::GeminiCli)
         {
             self.startup_error = Some(err.to_string());
         } else {
             self.usage_open = false;
+            self.sidebar_state.show_archived = false;
         }
     }
 
@@ -302,14 +322,38 @@ impl eframe::App for WastonApp {
         } else {
             // Barra lateral izquierda de sesiones y agentes
             if self.config.sidebar_visible {
-                if let Some(act) = render_sidebar(ctx, &self.sessions, &mut self.sidebar_state) {
+                if let Some(act) = render_sidebar(
+                    ctx,
+                    &self.sessions,
+                    self.config.default_shell,
+                    &mut self.sidebar_state,
+                ) {
                     match act {
                         SidebarAction::NewShellSession => self.spawn_shell_tab(),
+                        SidebarAction::NewAntigravitySession => self.spawn_antigravity_tab(),
                         SidebarAction::NewGeminiSession => self.spawn_gemini_tab(),
+                        SidebarAction::SetDefaultShell(kind) => {
+                            self.config.default_shell = kind;
+                            self.config.save();
+                        }
                         SidebarAction::FocusSession(id) => self.sessions.focus_session(id),
                         SidebarAction::ArchiveSession(id) => {
                             self.sessions.archive_session(id);
                             self.view_states.remove(&id);
+                        }
+                        SidebarAction::ReopenArchived(id) => {
+                            if let Err(err) = self.sessions.reopen_archived_session(id) {
+                                self.startup_error = Some(err.to_string());
+                            } else {
+                                self.sidebar_state.show_archived = false;
+                                self.usage_open = false;
+                            }
+                        }
+                        SidebarAction::DeleteArchived(id) => {
+                            self.sessions.delete_archived_session(id);
+                        }
+                        SidebarAction::ClearArchived => {
+                            self.sessions.clear_archived();
                         }
                         SidebarAction::OpenUsageOverlay => {
                             self.usage_open = true;
@@ -387,8 +431,18 @@ impl eframe::App for WastonApp {
                 });
         }
 
-        // Refresco suave periódico para contadores de tiempo transcurrido y detección de estados
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        // Animación fluida mientras algún comando está trabajando; bajo consumo en reposo
+        let any_working = self
+            .sessions
+            .active_summaries()
+            .iter()
+            .any(|s| s.status == SessionStatus::Working);
+        let next_repaint = if any_working {
+            std::time::Duration::from_millis(33)
+        } else {
+            std::time::Duration::from_millis(500)
+        };
+        ctx.request_repaint_after(next_repaint);
     }
 }
 

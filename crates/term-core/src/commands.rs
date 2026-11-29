@@ -377,6 +377,33 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
     },
     // --- IA / AGENTES ---
     QuickCommand {
+        title: "Iniciar Antigravity CLI (agy)",
+        category: CommandCategory::Agents,
+        description: "Abre el agente oficial Antigravity CLI en la carpeta actual.",
+        command: "agy",
+        example: "agy",
+        keywords: "ia agente google antigravity agy cli chat",
+        safe_to_run: true,
+    },
+    QuickCommand {
+        title: "Ver versión de Antigravity CLI",
+        category: CommandCategory::Agents,
+        description: "Comprueba que agy está en tu PATH y muestra su versión.",
+        command: "agy --version",
+        example: "agy --version",
+        keywords: "version agy antigravity verificar comprobar",
+        safe_to_run: true,
+    },
+    QuickCommand {
+        title: "Instalar / actualizar Antigravity CLI",
+        category: CommandCategory::Agents,
+        description: "Descarga e instala la última versión de agy en PowerShell.",
+        command: "irm https://antigravity.google/cli/install.ps1 | iex",
+        example: "irm https://antigravity.google/cli/install.ps1 | iex",
+        keywords: "instalar actualizar antigravity agy cli powershell",
+        safe_to_run: false,
+    },
+    QuickCommand {
         title: "Iniciar Gemini CLI",
         category: CommandCategory::Agents,
         description: "Abre una sesión interactiva de Gemini CLI en la carpeta actual.",

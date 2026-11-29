@@ -70,9 +70,22 @@ fn e2e_live_pty_executes_command_resizes_and_archives() {
     );
     assert!(wake_hits.load(Ordering::Relaxed) > 0);
 
-    // Verificar extracción de texto y archivado limpio
+    // Verificar extracción de texto, vista previa al archivar y reapertura limpia
     manager.poll_statuses(true);
     manager.archive_session(sid);
     assert_eq!(manager.tabs().len(), 0);
     assert_eq!(manager.archived_count(), 1);
+    let archived = manager.archived_summaries();
+    assert!(!archived[0].archived_preview.is_empty());
+
+    let reopened_id = manager
+        .reopen_archived_session(sid)
+        .expect("debe poder reabrir sesión archivada");
+    assert_eq!(manager.tabs().len(), 1);
+    assert_eq!(manager.archived_count(), 0);
+
+    manager.archive_session(reopened_id);
+    assert_eq!(manager.archived_count(), 1);
+    manager.clear_archived();
+    assert_eq!(manager.archived_count(), 0);
 }

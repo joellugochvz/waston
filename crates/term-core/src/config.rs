@@ -1,3 +1,4 @@
+use crate::pty::ShellKind;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -6,6 +7,8 @@ pub struct WastonConfig {
     pub font_size: f32,
     pub notifications_enabled: bool,
     pub sidebar_visible: bool,
+    #[serde(default)]
+    pub default_shell: ShellKind,
     pub extra_log_paths: Vec<PathBuf>,
 }
 
@@ -15,6 +18,7 @@ impl Default for WastonConfig {
             font_size: 13.5,
             notifications_enabled: true,
             sidebar_visible: true,
+            default_shell: ShellKind::PowerShell7,
             extra_log_paths: Vec::new(),
         }
     }

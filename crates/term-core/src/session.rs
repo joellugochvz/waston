@@ -1,9 +1,12 @@
 use crate::detector::{
-    infer_session_status, AgentKind, ProcessInspector, SessionStatus,
+    extract_clean_snippet, infer_session_status, is_idle_shell_prompt, AgentKind, ProcessInspector,
+    SessionStatus,
 };
 use crate::emulator::{RenderSnapshot, TerminalEmulator};
 use crate::notify_os::notify_agent_event;
-use crate::pty::{detect_default_shell, detect_project_name, ShellKind, ShellOption};
+use crate::pty::{
+    detect_default_shell, detect_project_name, resolve_shell_option, ShellKind, ShellOption,
+};
 use anyhow::{Context, Result};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
@@ -47,7 +50,10 @@ pub struct SessionSummary {
     pub status: SessionStatus,
     pub status_snippet: String,
     pub elapsed: Duration,
+    pub busy_elapsed: Option<Duration>,
     pub archived: bool,
+    pub archived_elapsed: Option<Duration>,
+    pub archived_preview: String,
     pub exited: bool,
 }
 
@@ -72,7 +78,10 @@ pub struct TerminalSession {
     pub status_snippet: String,
     pub created_at: Instant,
     pub last_status_change: Instant,
+    pub command_started_at: Option<Instant>,
     pub archived: bool,
+    pub archived_at: Option<Instant>,
+    pub archived_preview: String,
     runtime: Option<LiveRuntime>,
 }
 
@@ -190,7 +199,10 @@ impl TerminalSession {
             status_snippet: "Listo".to_string(),
             created_at: now,
             last_status_change: now,
+            command_started_at: initial_command.map(|_| now),
             archived: false,
+            archived_at: None,
+            archived_preview: String::new(),
             runtime: Some(LiveRuntime {
                 emulator,
                 last_output,
@@ -204,6 +216,15 @@ impl TerminalSession {
     }
 
     pub fn write_input(&mut self, bytes: &[u8]) {
+        if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
+            if self.command_started_at.is_none() {
+                self.command_started_at = Some(Instant::now());
+            }
+        } else if bytes.contains(&0x03) {
+            // Ctrl+C cancela el comando en curso
+            self.command_started_at = None;
+        }
+
         if let Some(rt) = &mut self.runtime {
             if let Ok(mut w) = rt.writer.lock() {
                 let _ = w.write_all(bytes);
@@ -212,6 +233,18 @@ impl TerminalSession {
             if let Ok(mut emu) = rt.emulator.lock() {
                 emu.scroll_to_bottom();
             }
+        }
+    }
+
+    pub fn busy_elapsed(&self) -> Option<Duration> {
+        if self.status == SessionStatus::Working {
+            Some(
+                self.command_started_at
+                    .map(|t| t.elapsed())
+                    .unwrap_or_else(|| self.last_status_change.elapsed()),
+            )
+        } else {
+            None
         }
     }
 
@@ -269,7 +302,25 @@ impl TerminalSession {
     }
 
     pub fn archive(&mut self) {
+        // Capturar la última actividad útil antes de cerrar el PTY
+        let preview = self
+            .snapshot()
+            .map(|snap| extract_clean_snippet(&snap.recent_lines))
+            .unwrap_or_default();
+        self.archived_preview = if !preview.is_empty() {
+            preview
+        } else if !self.status_snippet.is_empty() && self.status_snippet != "Listo" {
+            self.status_snippet.clone()
+        } else {
+            self.cwd
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| format!("Carpeta: {n}"))
+                .unwrap_or_else(|| "Sesión cerrada".to_string())
+        };
         self.archived = true;
+        self.archived_at = Some(Instant::now());
+        self.command_started_at = None;
         if let Some(mut rt) = self.runtime.take() {
             let _ = rt.child.kill();
         }
@@ -288,7 +339,10 @@ impl TerminalSession {
             status: self.status,
             status_snippet: self.status_snippet.clone(),
             elapsed: self.created_at.elapsed(),
+            busy_elapsed: self.busy_elapsed(),
             archived: self.archived,
+            archived_elapsed: self.archived_at.map(|t| t.elapsed()),
+            archived_preview: self.archived_preview.clone(),
             exited: self.is_exited(),
         }
     }
@@ -418,6 +472,33 @@ impl SessionManager {
         }
     }
 
+    /// Reabre una sesión archivada en su misma carpeta y shell, eliminándola de archivadas.
+    pub fn reopen_archived_session(&mut self, id: SessionId) -> Result<SessionId> {
+        let Some(pos) = self
+            .sessions
+            .iter()
+            .position(|s| s.id == id && s.archived)
+        else {
+            anyhow::bail!("sesión archivada no encontrada");
+        };
+        let archived = self.sessions.remove(pos);
+        let shell = resolve_shell_option(archived.shell_kind);
+        let init_cmd = match archived.agent_kind {
+            AgentKind::Antigravity => Some("agy"),
+            AgentKind::GeminiCli => Some("gemini"),
+            AgentKind::Shell => None,
+        };
+        self.spawn_new_tab(Some(shell), Some(archived.cwd), init_cmd, archived.agent_kind)
+    }
+
+    pub fn delete_archived_session(&mut self, id: SessionId) {
+        self.sessions.retain(|s| !(s.id == id && s.archived));
+    }
+
+    pub fn clear_archived(&mut self) {
+        self.sessions.retain(|s| !s.archived);
+    }
+
     pub fn active_summaries(&self) -> Vec<SessionSummary> {
         self.sessions
             .iter()
@@ -440,7 +521,7 @@ impl SessionManager {
 
     /// Actualiza estado Trabajando/Esperando/Listo y envía Toast de Windows si aplica.
     pub fn poll_statuses(&mut self, window_focused: bool) {
-        if self.last_poll.elapsed() < Duration::from_millis(600) {
+        if self.last_poll.elapsed() < Duration::from_millis(400) {
             return;
         }
         self.last_poll = Instant::now();
@@ -476,7 +557,7 @@ impl SessionManager {
 
             if let Some(agent) = detected_agent {
                 sess.agent_kind = agent;
-                if sess.title == sess.project_name || sess.title == "PowerShell" {
+                if sess.title == sess.project_name || sess.title == "Consola" {
                     sess.title = agent.display_name().to_string();
                 }
             } else if let Some(ref title) = osc_title {
@@ -484,10 +565,10 @@ impl SessionManager {
                 let is_shell_prompt = trimmed.contains('@') && trimmed.contains(':');
                 if !is_shell_prompt {
                     let lower = trimmed.to_lowercase();
-                    if lower.contains("gemini") {
-                        sess.agent_kind = AgentKind::GeminiCli;
-                    } else if lower.contains("antigravity") {
+                    if lower.contains("antigravity") || lower == "agy" {
                         sess.agent_kind = AgentKind::Antigravity;
+                    } else if lower.contains("gemini") {
+                        sess.agent_kind = AgentKind::GeminiCli;
                     }
                     if !trimmed.is_empty() && trimmed.len() <= 48 {
                         sess.title = trimmed.to_string();
@@ -495,9 +576,19 @@ impl SessionManager {
                 }
             }
 
+            let last_line = recent_lines.last().map(String::as_str).unwrap_or("");
+            let at_idle_prompt = is_idle_shell_prompt(last_line);
+            if !has_child && at_idle_prompt {
+                sess.command_started_at = None;
+            }
+            let command_pending = sess
+                .command_started_at
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(350));
+
             let prev_status = sess.status;
             let (new_status, snippet) = infer_session_status(
                 has_child,
+                command_pending,
                 exited,
                 last_output_age,
                 &recent_lines,

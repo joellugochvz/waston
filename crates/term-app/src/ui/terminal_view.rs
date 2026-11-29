@@ -289,13 +289,89 @@ pub fn render_terminal_view(
         painter.text(
             pill_rect.center(),
             egui::Align2::CENTER_CENTER,
-            "Ir al final  ↓",
+            "Ir al final",
             FontId::proportional(11.5),
             TEXT_PRIMARY,
         );
         if pill_resp.clicked() {
             session.scroll_to_bottom();
         }
+    }
+
+    // Indicador discreto de actividad en curso (útil en descargas/comandos silenciosos como `irm ... | iex`)
+    let status = session.status;
+    if status == term_core::SessionStatus::Working {
+        if let Some(elapsed) = session.busy_elapsed() {
+            if elapsed.as_millis() >= 700 {
+                let secs = elapsed.as_secs();
+                let label = if secs >= 60 {
+                    format!("Ejecutando… {}m {}s", secs / 60, secs % 60)
+                } else {
+                    format!("Ejecutando… {secs}s")
+                };
+                let pill_w = (label.len() as f32 * 6.5 + 34.0).clamp(124.0, 210.0);
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(available.max.x - pill_w - 14.0, available.max.y - 36.0),
+                    Vec2::new(pill_w, 24.0),
+                );
+                let pill_resp = ui.interact(pill_rect, ui.id().with("busy_pill"), Sense::hover());
+                painter.rect_filled(
+                    pill_rect,
+                    CornerRadius::same(12),
+                    Color32::from_rgba_premultiplied(18, 18, 24, 235),
+                );
+                painter.rect_stroke(
+                    pill_rect,
+                    CornerRadius::same(12),
+                    Stroke::new(1.0_f32, Color32::from_rgb(76, 56, 22)),
+                    egui::StrokeKind::Inside,
+                );
+                let t = ui.input(|i| i.time);
+                crate::theme::draw_spinner_arc(
+                    &painter,
+                    Pos2::new(pill_rect.min.x + 13.0, pill_rect.center().y),
+                    4.8,
+                    t,
+                    crate::theme::STATUS_WORKING,
+                );
+                painter.text(
+                    Pos2::new(pill_rect.min.x + 25.0, pill_rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(11.0),
+                    TEXT_PRIMARY,
+                );
+                pill_resp.on_hover_text("Comando en ejecución — pulsa Ctrl+C si deseas cancelarlo");
+            }
+        }
+    } else if status == term_core::SessionStatus::Waiting {
+        let pill_rect = Rect::from_min_size(
+            Pos2::new(available.max.x - 168.0, available.max.y - 36.0),
+            Vec2::new(154.0, 24.0),
+        );
+        painter.rect_filled(
+            pill_rect,
+            CornerRadius::same(12),
+            Color32::from_rgba_premultiplied(16, 26, 36, 235),
+        );
+        painter.rect_stroke(
+            pill_rect,
+            CornerRadius::same(12),
+            Stroke::new(1.0_f32, Color32::from_rgb(32, 82, 110)),
+            egui::StrokeKind::Inside,
+        );
+        painter.circle_filled(
+            Pos2::new(pill_rect.min.x + 13.0, pill_rect.center().y),
+            3.5,
+            crate::theme::STATUS_WAITING,
+        );
+        painter.text(
+            Pos2::new(pill_rect.min.x + 24.0, pill_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            "Esperando respuesta…",
+            FontId::proportional(11.0),
+            TEXT_PRIMARY,
+        );
     }
 }
 

@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ShellKind {
+    #[default]
     PowerShell7,
     WindowsPowerShell,
+    Cmd,
     SystemDefault,
 }
 
@@ -13,8 +15,21 @@ impl ShellKind {
         match self {
             ShellKind::PowerShell7 => "PowerShell 7",
             ShellKind::WindowsPowerShell => "Windows PowerShell",
+            ShellKind::Cmd => "CMD",
             ShellKind::SystemDefault => "Shell del sistema",
         }
+    }
+
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            ShellKind::PowerShell7 | ShellKind::WindowsPowerShell => "PS",
+            ShellKind::Cmd => "CMD",
+            ShellKind::SystemDefault => "SH",
+        }
+    }
+
+    pub fn is_cmd(self) -> bool {
+        matches!(self, ShellKind::Cmd)
     }
 }
 
@@ -31,9 +46,40 @@ pub fn detect_default_shell() -> ShellOption {
     all.into_iter().next().unwrap_or_else(|| ShellOption {
         kind: ShellKind::SystemDefault,
         label: "Shell".to_string(),
-        program: PathBuf::from(if cfg!(windows) { "powershell.exe" } else { "/bin/bash" }),
+        program: PathBuf::from(if cfg!(windows) {
+            "powershell.exe"
+        } else {
+            "/bin/bash"
+        }),
         args: Vec::new(),
     })
+}
+
+/// Resuelve el `ShellOption` correspondiente al tipo solicitado (PowerShell o CMD),
+/// cayendo al shell por defecto disponible si no aplica en la plataforma actual.
+pub fn resolve_shell_option(preferred: ShellKind) -> ShellOption {
+    let shells = available_shells();
+
+    if preferred == ShellKind::Cmd {
+        if let Some(cmd) = shells.iter().find(|s| s.kind == ShellKind::Cmd) {
+            return cmd.clone();
+        }
+    }
+
+    if matches!(
+        preferred,
+        ShellKind::PowerShell7 | ShellKind::WindowsPowerShell
+    ) {
+        if let Some(ps) = shells
+            .iter()
+            .find(|s| s.kind == ShellKind::PowerShell7)
+            .or_else(|| shells.iter().find(|s| s.kind == ShellKind::WindowsPowerShell))
+        {
+            return ps.clone();
+        }
+    }
+
+    detect_default_shell()
 }
 
 pub fn available_shells() -> Vec<ShellOption> {
@@ -49,12 +95,17 @@ pub fn available_shells() -> Vec<ShellOption> {
                 args: vec!["-NoLogo".to_string()],
             });
         }
-        let win_ps = PathBuf::from("powershell.exe");
         shells.push(ShellOption {
             kind: ShellKind::WindowsPowerShell,
             label: "Windows PowerShell".to_string(),
-            program: win_ps,
+            program: PathBuf::from("powershell.exe"),
             args: vec!["-NoLogo".to_string()],
+        });
+        shells.push(ShellOption {
+            kind: ShellKind::Cmd,
+            label: "CMD (Símbolo del sistema)".to_string(),
+            program: PathBuf::from("cmd.exe"),
+            args: vec!["/K".to_string()],
         });
     }
 

@@ -14,7 +14,7 @@ impl AgentKind {
         match self {
             AgentKind::GeminiCli => "Gemini CLI",
             AgentKind::Antigravity => "Antigravity",
-            AgentKind::Shell => "PowerShell",
+            AgentKind::Shell => "Consola",
         }
     }
 }
@@ -61,7 +61,10 @@ impl ProcessInspector {
     }
 
     /// Devuelve `(has_active_child, detected_agent_kind, child_name)`.
-    pub fn inspect_descendants(&self, root_pid: Option<u32>) -> (bool, Option<AgentKind>, Option<String>) {
+    pub fn inspect_descendants(
+        &self,
+        root_pid: Option<u32>,
+    ) -> (bool, Option<AgentKind>, Option<String>) {
         let Some(root) = root_pid else {
             return (false, None, None);
         };
@@ -94,14 +97,18 @@ impl ProcessInspector {
                 if name.contains("conhost") || name.contains("openconsole") {
                     continue;
                 }
+                if name == "agy"
+                    || name == "agy.exe"
+                    || name.contains("antigravity")
+                    || name.contains("jetski")
+                {
+                    detected_agent = Some(AgentKind::Antigravity);
+                    notable_name = Some("agy".to_string());
+                    break;
+                }
                 if name.contains("gemini") {
                     detected_agent = Some(AgentKind::GeminiCli);
                     notable_name = Some("gemini".to_string());
-                    break;
-                }
-                if name.contains("antigravity") || name.contains("jetski") {
-                    detected_agent = Some(AgentKind::Antigravity);
-                    notable_name = Some("antigravity".to_string());
                     break;
                 }
                 if notable_name.is_none() {
@@ -121,10 +128,32 @@ impl Default for ProcessInspector {
     }
 }
 
+/// Detecta si la última línea visible corresponde a un prompt vacío de PowerShell, CMD o bash.
+pub fn is_idle_shell_prompt(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() {
+        return false;
+    }
+    // PowerShell: "PS C:\Users\...>" o "PS /home/...>"
+    if t.starts_with("PS ") && t.ends_with('>') {
+        return true;
+    }
+    // CMD: "C:\Users\...>" o "D:\dev>"
+    if t.len() >= 3 {
+        let bytes = t.as_bytes();
+        if bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' && t.ends_with('>') {
+            return true;
+        }
+    }
+    // Unix bash/zsh: "user@host:~/dir$"
+    t.contains('@') && (t.ends_with('$') || t.ends_with('#'))
+}
+
 /// Evalúa el estado de una sesión combinando actividad PTY, procesos hijos,
-/// título OSC y heurística sobre las últimas líneas visibles.
+/// comandos silenciosos en curso (como `irm ... | iex`), título OSC y heurística de prompts.
 pub fn infer_session_status(
     has_child_process: bool,
+    command_pending: bool,
     exited: bool,
     last_output_age: Duration,
     recent_lines: &[String],
@@ -136,9 +165,11 @@ pub fn infer_session_status(
 
     let tail_snippet = extract_clean_snippet(recent_lines);
     let title_lower = osc_title.unwrap_or("").to_lowercase();
+    let last_line = recent_lines.last().map(String::as_str).unwrap_or("");
+    let at_idle_prompt = is_idle_shell_prompt(last_line);
 
-    // Si hay salida muy reciente, está trabajando activamente
-    if last_output_age < Duration::from_millis(2400) {
+    // Si hay salida muy reciente y no estamos ya de vuelta en el prompt vacío
+    if last_output_age < Duration::from_millis(2400) && !at_idle_prompt {
         let msg = if !tail_snippet.is_empty() {
             tail_snippet
         } else {
@@ -173,7 +204,7 @@ pub fn infer_session_status(
             return (
                 SessionStatus::Working,
                 if tail_snippet.is_empty() {
-                    "Ejecutando agente".to_string()
+                    "Ejecutando proceso".to_string()
                 } else {
                     tail_snippet
                 },
@@ -189,7 +220,30 @@ pub fn infer_session_status(
         );
     }
 
-    // Sin subproceso activo: está en el prompt del shell (Listo)
+    // Comando silencioso en ejecución dentro de PowerShell (ej. `irm ... | iex`):
+    // el usuario pulsó Enter y el prompt vacío todavía no regresa.
+    if command_pending && !at_idle_prompt {
+        if waiting_prompt {
+            return (
+                SessionStatus::Waiting,
+                if tail_snippet.is_empty() {
+                    "Esperando confirmación".to_string()
+                } else {
+                    tail_snippet
+                },
+            );
+        }
+        return (
+            SessionStatus::Working,
+            if tail_snippet.is_empty() {
+                "Ejecutando comando…".to_string()
+            } else {
+                tail_snippet
+            },
+        );
+    }
+
+    // Sin subproceso activo y en prompt vacío: Listo
     (SessionStatus::Done, "Listo".to_string())
 }
 
@@ -214,14 +268,13 @@ pub fn looks_like_waiting_prompt(line: &str) -> bool {
         || l.ends_with("? ")
 }
 
-fn extract_clean_snippet(lines: &[String]) -> String {
+pub fn extract_clean_snippet(lines: &[String]) -> String {
     for line in lines.iter().rev().take(6) {
         let trimmed = line.trim();
         if trimmed.len() < 3 {
             continue;
         }
-        // Ignorar prompts típicos de PowerShell vacíos (PS C:\...>)
-        if trimmed.starts_with("PS ") && trimmed.ends_with('>') {
+        if is_idle_shell_prompt(trimmed) {
             continue;
         }
         if trimmed.chars().all(|c| "─━═-_|╭╮╰╯│┌┐└┘ ".contains(c)) {

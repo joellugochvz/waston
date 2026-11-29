@@ -225,6 +225,29 @@ pub fn draw_chevron_icon(painter: &egui::Painter, center: Pos2, expanded: bool, 
     painter.line_segment([pts[1], pts[2]], Stroke::new(1.3_f32, color));
 }
 
+/// Dibuja un spinner vectorial animado (arco de ~250°) sin depender de fuentes Unicode.
+pub fn draw_spinner_arc(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    time_secs: f64,
+    color: Color32,
+) {
+    let start_angle = (time_secs as f32 * 5.2) % std::f32::consts::TAU;
+    let segments = 10usize;
+    let sweep = std::f32::consts::PI * 1.45;
+    let mut prev = Pos2::new(
+        center.x + start_angle.cos() * radius,
+        center.y + start_angle.sin() * radius,
+    );
+    for i in 1..=segments {
+        let a = start_angle + sweep * (i as f32 / segments as f32);
+        let next = Pos2::new(center.x + a.cos() * radius, center.y + a.sin() * radius);
+        painter.line_segment([prev, next], Stroke::new(1.6_f32, color));
+        prev = next;
+    }
+}
+
 /// Genera un ícono vectorial 32×32 limpio para la barra de tareas y Alt+Tab de Windows.
 pub fn waston_app_icon() -> egui::IconData {
     let size = 32usize;

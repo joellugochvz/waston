@@ -98,10 +98,17 @@ pub fn render_titlebar(
                     break;
                 }
                 let sid = tab.root.primary_session();
-                let (title, agent_kind, status) = sessions
+                let (title, agent_kind, status, is_cmd) = sessions
                     .session(sid)
-                    .map(|s| (s.title.clone(), s.agent_kind, s.status))
-                    .unwrap_or_else(|| ("Sesión".to_string(), AgentKind::Shell, term_core::SessionStatus::Done));
+                    .map(|s| (s.title.clone(), s.agent_kind, s.status, s.shell_kind.is_cmd()))
+                    .unwrap_or_else(|| {
+                        (
+                            "Sesión".to_string(),
+                            AgentKind::Shell,
+                            term_core::SessionStatus::Done,
+                            false,
+                        )
+                    });
 
                 let rect = Rect::from_min_size(
                     Pos2::new(cursor_x, tabs_rect.min.y + 5.0),
@@ -127,14 +134,25 @@ pub fn render_titlebar(
                     );
                 }
 
-                // Ícono del agente + punto de estado
+                // Ícono del agente + spinner animado si está trabajando o punto de estado
                 let icon_center = Pos2::new(rect.min.x + 15.0, rect.center().y);
-                draw_agent_icon(ui.painter(), icon_center, 5.2, agent_kind);
-                ui.painter().circle_filled(
-                    Pos2::new(icon_center.x + 5.0, icon_center.y + 5.0),
-                    2.6,
-                    status_color(status),
-                );
+                if status == term_core::SessionStatus::Working {
+                    let t = ctx.input(|i| i.time);
+                    theme::draw_spinner_arc(
+                        ui.painter(),
+                        icon_center,
+                        5.2,
+                        t,
+                        status_color(status),
+                    );
+                } else {
+                    draw_agent_icon(ui.painter(), icon_center, 5.2, agent_kind);
+                    ui.painter().circle_filled(
+                        Pos2::new(icon_center.x + 5.0, icon_center.y + 5.0),
+                        2.6,
+                        status_color(status),
+                    );
+                }
 
                 // Botón cerrar pestaña (visible en hover o activa)
                 let close_rect = Rect::from_center_size(
@@ -147,9 +165,14 @@ pub fn render_titlebar(
                     Sense::click(),
                 );
 
+                let display_title = if is_cmd {
+                    format!("{title} · CMD")
+                } else {
+                    title
+                };
                 let text_max_x = close_rect.min.x - 4.0;
                 let max_chars = ((text_max_x - (rect.min.x + 28.0)) / 7.2).max(4.0) as usize;
-                let clipped_title = truncate_chars(&title, max_chars);
+                let clipped_title = truncate_chars(&display_title, max_chars);
                 ui.painter().text(
                     Pos2::new(rect.min.x + 28.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
