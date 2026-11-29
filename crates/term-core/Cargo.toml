@@ -16,4 +16,4 @@ tracing.workspace = true
 uuid.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-winrt-notification = "0.5"
+windows = { version = "0.58", features = ["Data_Xml_Dom", "UI_Notifications"] }
