@@ -48,10 +48,11 @@ impl WastonApp {
 
         let mut sessions = SessionManager::new(Arc::clone(&wake_ui), config.notifications_enabled);
         let initial_shell = resolve_shell_option(config.default_shell);
+        let initial_cwd = config.default_cwd.clone().filter(|p| p.is_dir());
         let startup_error = sessions
             .spawn_new_tab_with_size(
                 Some(initial_shell),
-                None,
+                initial_cwd,
                 None,
                 AgentKind::Shell,
                 init_cols,
@@ -86,6 +87,10 @@ impl WastonApp {
         }
     }
 
+    fn resolved_default_cwd(&self) -> Option<std::path::PathBuf> {
+        self.config.default_cwd.clone().filter(|p| p.is_dir())
+    }
+
     fn request_dashboard_query(&self) {
         let _ = self.telemetry.tx.send(TelemetryCommand::Query {
             range: self.usage_range,
@@ -104,6 +109,7 @@ impl WastonApp {
             } else {
                 term_core::CommandShellFilter::PowerShell
             };
+            state.refresh_subfolders();
         };
 
         if self.usage_open {
@@ -131,9 +137,10 @@ impl WastonApp {
         }
         let shell = resolve_shell_option(kind);
         let (cols, rows) = self.last_viewport_grid;
+        let cwd = self.resolved_default_cwd();
         if let Err(err) = self.sessions.spawn_new_tab_with_size(
             Some(shell),
-            None,
+            cwd,
             None,
             AgentKind::Shell,
             cols,
@@ -149,9 +156,10 @@ impl WastonApp {
     fn spawn_antigravity_tab(&mut self) {
         let shell = resolve_shell_option(self.config.default_shell);
         let (cols, rows) = self.last_viewport_grid;
+        let cwd = self.resolved_default_cwd();
         if let Err(err) = self.sessions.spawn_new_tab_with_size(
             Some(shell),
-            None,
+            cwd,
             Some("agy"),
             AgentKind::Antigravity,
             cols,
@@ -167,9 +175,10 @@ impl WastonApp {
     fn spawn_gemini_tab(&mut self) {
         let shell = resolve_shell_option(self.config.default_shell);
         let (cols, rows) = self.last_viewport_grid;
+        let cwd = self.resolved_default_cwd();
         if let Err(err) = self.sessions.spawn_new_tab_with_size(
             Some(shell),
-            None,
+            cwd,
             Some("gemini"),
             AgentKind::GeminiCli,
             cols,
@@ -414,9 +423,18 @@ impl eframe::App for WastonApp {
                 }
             }
 
-            // Panel lateral derecho: librería de comandos rápidos PowerShell
+            // Panel lateral derecho: librería de comandos rápidos PowerShell y CMD
             if self.commands_open {
-                if let Some(act) = render_commands_panel(ctx, &mut self.commands_state) {
+                let active_is_cmd = self
+                    .sessions
+                    .active_session()
+                    .is_some_and(|s| s.shell_kind.is_cmd());
+                if let Some(act) = render_commands_panel(
+                    ctx,
+                    &mut self.commands_state,
+                    active_is_cmd,
+                    self.config.default_cwd.as_deref(),
+                ) {
                     match act {
                         CommandsPanelAction::Close => self.commands_open = false,
                         CommandsPanelAction::InsertCommand(cmd) => {
@@ -435,6 +453,10 @@ impl eframe::App for WastonApp {
                             if let Some(fid) = ctx.memory(|m| m.focused()) {
                                 ctx.memory_mut(|m| m.surrender_focus(fid));
                             }
+                        }
+                        CommandsPanelAction::SetDefaultCwd(path) => {
+                            self.config.default_cwd = path;
+                            self.config.save();
                         }
                     }
                 }

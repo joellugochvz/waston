@@ -9,6 +9,8 @@ pub struct WastonConfig {
     pub sidebar_visible: bool,
     #[serde(default)]
     pub default_shell: ShellKind,
+    #[serde(default)]
+    pub default_cwd: Option<PathBuf>,
     pub extra_log_paths: Vec<PathBuf>,
 }
 
@@ -19,6 +21,7 @@ impl Default for WastonConfig {
             notifications_enabled: true,
             sidebar_visible: true,
             default_shell: ShellKind::PowerShell7,
+            default_cwd: None,
             extra_log_paths: Vec::new(),
         }
     }

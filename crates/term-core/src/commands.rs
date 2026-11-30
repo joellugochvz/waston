@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandShell {
     PowerShell,
@@ -49,6 +51,110 @@ impl CommandShellFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BaseFolderPreset {
+    #[default]
+    Home,
+    Desktop,
+    Downloads,
+    Documents,
+}
+
+impl BaseFolderPreset {
+    pub const ALL: [BaseFolderPreset; 4] = [
+        BaseFolderPreset::Home,
+        BaseFolderPreset::Desktop,
+        BaseFolderPreset::Downloads,
+        BaseFolderPreset::Documents,
+    ];
+
+    pub fn label_es(self) -> &'static str {
+        match self {
+            BaseFolderPreset::Home => "Inicio",
+            BaseFolderPreset::Desktop => "Escritorio",
+            BaseFolderPreset::Downloads => "Descargas",
+            BaseFolderPreset::Documents => "Documentos",
+        }
+    }
+
+    /// Resuelve la ruta real del sistema (en Windows usa las carpetas conocidas oficiales,
+    /// incluyendo si Descargas/Documentos fueron movidas a D:\Users\...).
+    pub fn resolve_path(self) -> PathBuf {
+        let home = dirs::home_dir()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        match self {
+            BaseFolderPreset::Home => home,
+            BaseFolderPreset::Desktop => dirs::desktop_dir().unwrap_or_else(|| home.join("Desktop")),
+            BaseFolderPreset::Downloads => {
+                dirs::download_dir().unwrap_or_else(|| home.join("Downloads"))
+            }
+            BaseFolderPreset::Documents => {
+                dirs::document_dir().unwrap_or_else(|| home.join("Documents"))
+            }
+        }
+    }
+}
+
+/// Construye un comando `cd` (PowerShell) o `cd /d` (CMD) combinando una carpeta base
+/// con una subcarpeta relativa, para evitar escribir `C:\Users\TuNombre\...` manualmente.
+pub fn build_cd_command(base_dir: &Path, relative_subpath: &str, is_cmd: bool) -> String {
+    let trimmed = relative_subpath
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'');
+
+    let target: PathBuf = if trimmed.is_empty() {
+        base_dir.to_path_buf()
+    } else if looks_like_absolute_path(trimmed) {
+        PathBuf::from(trimmed)
+    } else {
+        let clean = trimmed.trim_start_matches(['\\', '/']);
+        if clean.is_empty() {
+            base_dir.to_path_buf()
+        } else {
+            let mut joined = base_dir.to_path_buf();
+            for part in clean.split(['\\', '/']).filter(|p| !p.is_empty()) {
+                joined.push(part);
+            }
+            joined
+        }
+    };
+
+    let target_str = target.to_string_lossy();
+    let escaped = target_str.replace('"', "");
+    if is_cmd {
+        format!("cd /d \"{escaped}\"")
+    } else {
+        format!("cd \"{escaped}\"")
+    }
+}
+
+fn looks_like_absolute_path(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let unc_path = input.starts_with("\\\\");
+    let unix_root = input.starts_with('/') && !cfg!(windows);
+    windows_drive || unc_path || unix_root
+}
+
+/// Lista los nombres de subcarpetas directas visibles dentro de `dir` para autocompletado rápido.
+pub fn list_subfolders(dir: &Path, max_entries: usize) -> Vec<String> {
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut folders: Vec<String> = read_dir
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    folders.sort_by_key(|a| a.to_lowercase());
+    folders.truncate(max_entries);
+    folders
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandCategory {
     All,
@@ -92,6 +198,7 @@ pub struct QuickCommand {
     pub description: &'static str,
     pub command: &'static str,
     pub example: &'static str,
+    pub usage_note: &'static str,
     pub keywords: &'static str,
     /// `true` solo si es seguro ejecutarlo con un clic sin editar placeholders ni borrar datos.
     pub safe_to_run: bool,
@@ -106,6 +213,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Muestra en qué carpeta te encuentras ahora mismo (PowerShell).",
         command: "pwd",
         example: "pwd",
+        usage_note: "Úsalo antes de correr comandos para confirmar en qué carpeta estás parado.",
         keywords: "ruta directorio donde estoy path folder carpeta powershell",
         safe_to_run: true,
     },
@@ -116,6 +224,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Muestra la carpeta actual donde estás trabajando (CMD).",
         command: "cd",
         example: "cd",
+        usage_note: "Imprime la ruta completa actual, por ejemplo D:\\Users\\TuNombre\\Downloads.",
         keywords: "ruta directorio donde estoy path folder carpeta cmd",
         safe_to_run: true,
     },
@@ -125,7 +234,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::PowerShell,
         description: "Muestra todos los archivos y subcarpetas de la carpeta actual.",
         command: "ls",
-        example: "ls",
+        example: "ls *.pdf",
+        usage_note: "Sin filtro muestra todo; con *.pdf lista solo los documentos PDF.",
         keywords: "dir listar ver archivos carpetas folder powershell",
         safe_to_run: true,
     },
@@ -135,7 +245,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Cmd,
         description: "Muestra todos los archivos y subcarpetas de la carpeta actual.",
         command: "dir",
-        example: "dir",
+        example: "dir *.pdf",
+        usage_note: "Con dir ves todo; añade *.pdf o /b para ver solo los nombres limpios.",
         keywords: "dir ls listar ver archivos carpetas folder cmd",
         safe_to_run: true,
     },
@@ -145,7 +256,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Both,
         description: "Cambia de directorio (usa comillas si el nombre tiene espacios).",
         command: "cd ",
-        example: "cd \"Mis Documentos\"",
+        example: "cd \"Mis Documentos\\Proyectos\"",
+        usage_note: "También puedes pulsar Tab después de escribir 2 letras para autocompletar.",
         keywords: "ir entrar cambiar carpeta directorio folder cd",
         safe_to_run: false,
     },
@@ -155,7 +267,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Cmd,
         description: "En CMD usa /d para cambiar a otra unidad (por ejemplo de C: a D:).",
         command: "cd /d ",
-        example: "cd /d D:\\Proyectos",
+        example: "cd /d \"D:\\Proyectos\\mi-app\"",
+        usage_note: "Sin /d, CMD no cambia de unidad cuando pasas de C: a D:.",
         keywords: "unidad disco letra cambiar carpeta d: c: cmd",
         safe_to_run: false,
     },
@@ -165,7 +278,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Both,
         description: "Regresa a la carpeta padre inmediatamente superior.",
         command: "cd ..",
-        example: "cd ..",
+        example: "cd ..\\..",
+        usage_note: "cd .. sube 1 nivel; cd ..\\.. sube 2 carpetas de una sola vez.",
         keywords: "volver atras subir padre carpeta",
         safe_to_run: true,
     },
@@ -173,9 +287,10 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         title: "Ir a tu carpeta de usuario",
         category: CommandCategory::Folders,
         shell: CommandShell::PowerShell,
-        description: "Te lleva directo a C:\\Users\\TuNombre.",
+        description: "Te lleva directo a tu perfil sin escribir C:\\Users\\TuNombre.",
         command: "cd ~",
-        example: "cd ~",
+        example: "cd ~\\Downloads",
+        usage_note: "El símbolo ~ reemplaza C:\\Users\\TuNombre en cualquier ruta.",
         keywords: "home inicio usuario perfil carpeta powershell",
         safe_to_run: true,
     },
@@ -183,9 +298,10 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         title: "Ir a tu carpeta de usuario",
         category: CommandCategory::Folders,
         shell: CommandShell::Cmd,
-        description: "Te lleva directo a C:\\Users\\TuNombre usando %USERPROFILE%.",
+        description: "Te lleva directo a tu perfil usando %USERPROFILE%.",
         command: "cd /d %USERPROFILE%",
-        example: "cd /d %USERPROFILE%",
+        example: "cd /d \"%USERPROFILE%\\Downloads\"",
+        usage_note: "%USERPROFILE% evita tener que escribir C:\\Users\\TuNombre a mano.",
         keywords: "home inicio usuario perfil carpeta cmd userprofile",
         safe_to_run: true,
     },
@@ -196,6 +312,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Alterna de vuelta a la última carpeta que visitaste (PowerShell 7).",
         command: "cd -",
         example: "cd -",
+        usage_note: "Ideal para saltar ida y vuelta entre dos carpetas de trabajo.",
         keywords: "anterior volver historial carpeta powershell",
         safe_to_run: true,
     },
@@ -205,7 +322,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Cmd,
         description: "Muestra la estructura visual de subcarpetas y archivos.",
         command: "tree /f",
-        example: "tree /f",
+        example: "tree /f /a",
+        usage_note: "Muestra un mapa visual de todo lo que hay dentro del proyecto actual.",
         keywords: "arbol estructura subcarpetas carpetas tree cmd",
         safe_to_run: true,
     },
@@ -216,6 +334,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Abre la carpeta actual en una ventana del Explorador de Windows.",
         command: "explorer .",
         example: "explorer .",
+        usage_note: "El punto (.) significa 'esta carpeta'; útil para ver archivos con íconos.",
         keywords: "ventana explorador windows abrir carpeta",
         safe_to_run: true,
     },
@@ -227,6 +346,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Crea un directorio nuevo en la ubicación actual.",
         command: "mkdir ",
         example: "mkdir mi-proyecto",
+        usage_note: "Crea la carpeta 'mi-proyecto' aquí; luego entra con cd mi-proyecto.",
         keywords: "nueva crear carpeta directorio folder md",
         safe_to_run: false,
     },
@@ -237,6 +357,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Crea un archivo nuevo usando el alias de New-Item.",
         command: "ni ",
         example: "ni notas.txt",
+        usage_note: "Crea un archivo notas.txt vacío listo para editar.",
         keywords: "nuevo crear archivo touch file powershell",
         safe_to_run: false,
     },
@@ -247,6 +368,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Crea un archivo vacío rápidamente desde CMD.",
         command: "type nul > ",
         example: "type nul > notas.txt",
+        usage_note: "Genera un archivo notas.txt de 0 bytes en la carpeta actual.",
         keywords: "nuevo crear archivo touch file cmd",
         safe_to_run: false,
     },
@@ -257,6 +379,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Imprime el contenido completo de un archivo en la consola.",
         command: "cat ",
         example: "cat README.md",
+        usage_note: "Lee archivos .txt, .md, .json o código sin abrir otro editor.",
         keywords: "leer ver mostrar contenido archivo texto powershell",
         safe_to_run: false,
     },
@@ -266,7 +389,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Cmd,
         description: "Muestra en pantalla el contenido de un archivo de texto.",
         command: "type ",
-        example: "type README.md",
+        example: "type README.md | more",
+        usage_note: "Añade | more si el archivo es largo para leerlo página por página.",
         keywords: "leer ver mostrar contenido archivo texto cat cmd",
         safe_to_run: false,
     },
@@ -277,6 +401,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Copia archivos o carpetas completas (añade -r para carpetas).",
         command: "cp -r ",
         example: "cp -r src src_backup",
+        usage_note: "Duplica toda la carpeta src dentro de src_backup como respaldo.",
         keywords: "duplicar copiar respaldo backup copy powershell",
         safe_to_run: false,
     },
@@ -287,6 +412,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Copia un archivo a otro nombre o carpeta en CMD.",
         command: "copy ",
         example: "copy notas.txt notas_backup.txt",
+        usage_note: "Crea una copia exacta de notas.txt llamada notas_backup.txt.",
         keywords: "duplicar copiar respaldo backup archivo cmd",
         safe_to_run: false,
     },
@@ -297,6 +423,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Copia una carpeta entera con todas sus subcarpetas (/e /i).",
         command: "xcopy /e /i ",
         example: "xcopy /e /i src src_backup",
+        usage_note: "/e incluye carpetas vacías y /i crea el destino automáticamente.",
         keywords: "duplicar copiar carpeta recursivo respaldo xcopy cmd",
         safe_to_run: false,
     },
@@ -306,7 +433,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::PowerShell,
         description: "Cambia de lugar o renombra un archivo o carpeta.",
         command: "mv ",
-        example: "mv viejo.txt nuevo.txt",
+        example: "mv borrador.txt final.txt",
+        usage_note: "Si el destino es un nombre nuevo lo renombra; si es carpeta lo mueve.",
         keywords: "mover renombrar rename move archivo powershell",
         safe_to_run: false,
     },
@@ -317,6 +445,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Mueve un archivo o directorio a otra ubicación en CMD.",
         command: "move ",
         example: "move reporte.txt Documentos\\",
+        usage_note: "Traslada reporte.txt adentro de la subcarpeta Documentos.",
         keywords: "mover trasladar move archivo carpeta cmd",
         safe_to_run: false,
     },
@@ -327,6 +456,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Cambia el nombre de un archivo o carpeta en CMD.",
         command: "ren ",
         example: "ren viejo.txt nuevo.txt",
+        usage_note: "Cambia el nombre en el mismo lugar sin mover el archivo.",
         keywords: "renombrar rename cambiar nombre archivo cmd",
         safe_to_run: false,
     },
@@ -337,6 +467,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Elimina un archivo permanentemente (no pasa por la Papelera).",
         command: "rm ",
         example: "rm temp.log",
+        usage_note: "Cuidado: borra el archivo de inmediato sin enviarlo a la Papelera.",
         keywords: "eliminar borrar quitar delete remove archivo papelera powershell",
         safe_to_run: false,
     },
@@ -347,6 +478,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Elimina un archivo permanentemente (no pasa por la Papelera).",
         command: "del ",
         example: "del temp.log",
+        usage_note: "Puedes usar comodines como del *.tmp para limpiar temporales.",
         keywords: "eliminar borrar quitar delete remove archivo papelera cmd",
         safe_to_run: false,
     },
@@ -357,6 +489,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Elimina una carpeta y todo su contenido de forma forzada.",
         command: "rm -r -fo ",
         example: "rm -r -fo dist",
+        usage_note: "Útil para limpiar carpetas de compilación como dist o node_modules.",
         keywords: "eliminar borrar carpeta recursivo delete folder powershell",
         safe_to_run: false,
     },
@@ -367,6 +500,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Elimina una carpeta y todo su contenido sin preguntar (/s /q).",
         command: "rmdir /s /q ",
         example: "rmdir /s /q dist",
+        usage_note: "/s borra subcarpetas y /q evita la confirmación (irreversible).",
         keywords: "eliminar borrar carpeta recursivo delete folder rd rmdir cmd",
         safe_to_run: false,
     },
@@ -377,6 +511,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Busca archivos en la carpeta actual y todas sus subcarpetas.",
         command: "ls -r -Filter *.",
         example: "ls -r -Filter *.json",
+        usage_note: "Encuentra todos los archivos .json aunque estén en subcarpetas.",
         keywords: "buscar encontrar filtrar extension find search powershell",
         safe_to_run: false,
     },
@@ -387,6 +522,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Busca recursivamente archivos que coincidan con un patrón en CMD.",
         command: "dir /s /b *.",
         example: "dir /s /b *.json",
+        usage_note: "Muestra la ruta exacta de cada archivo .json encontrado abajo.",
         keywords: "buscar encontrar filtrar extension find search dir cmd",
         safe_to_run: false,
     },
@@ -397,6 +533,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Encuentra líneas que contengan una palabra (como grep).",
         command: "sls \"texto\" *.*",
         example: "sls \"TODO\" *.rs",
+        usage_note: "Muestra archivo, número de línea y texto donde aparece 'TODO'.",
         keywords: "grep texto palabra contenido buscar select-string powershell",
         safe_to_run: false,
     },
@@ -407,6 +544,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Busca una palabra dentro de archivos y subcarpetas (como grep en CMD).",
         command: "findstr /s /i \"texto\" *.*",
         example: "findstr /s /i \"TODO\" *.txt",
+        usage_note: "/s busca en subcarpetas e /i ignora mayúsculas y minúsculas.",
         keywords: "grep texto palabra contenido buscar findstr cmd",
         safe_to_run: false,
     },
@@ -417,7 +555,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Both,
         description: "Busca aplicaciones instalables en el catálogo oficial de Windows.",
         command: "winget search ",
-        example: "winget search vscode",
+        example: "winget search \"visual studio code\"",
+        usage_note: "Te muestra el ID exacto del programa para instalarlo con winget install.",
         keywords: "instalar buscar programa app tienda software winget",
         safe_to_run: false,
     },
@@ -428,6 +567,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Descarga e instala un programa directamente desde la terminal.",
         command: "winget install ",
         example: "winget install Git.Git",
+        usage_note: "Descarga e instala Git automáticamente sin abrir el navegador.",
         keywords: "instalar bajar descargar app programa winget",
         safe_to_run: false,
     },
@@ -438,6 +578,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Instala la versión moderna y rápida de PowerShell (pwsh).",
         command: "winget install Microsoft.PowerShell",
         example: "winget install Microsoft.PowerShell",
+        usage_note: "Recomendado en Windows: añade mejores colores, velocidad y cd -.",
         keywords: "pwsh powershell instalar actualizar",
         safe_to_run: false,
     },
@@ -448,6 +589,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Instala Node.js y npm (necesario para Gemini CLI y herramientas JS).",
         command: "winget install OpenJS.NodeJS.LTS",
         example: "winget install OpenJS.NodeJS.LTS",
+        usage_note: "Tras instalarlo abre una pestaña nueva y verifica con node -v.",
         keywords: "node npm javascript instalar winget",
         safe_to_run: false,
     },
@@ -457,7 +599,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Both,
         description: "Lista las aplicaciones instaladas detectadas por winget.",
         command: "winget list",
-        example: "winget list",
+        example: "winget list python",
+        usage_note: "Añade un nombre al final (ej. python) para ver si ya lo tienes instalado.",
         keywords: "apps programas instalados inventario winget",
         safe_to_run: true,
     },
@@ -468,6 +611,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Muestra qué programas tienen una versión más nueva disponible.",
         command: "winget upgrade",
         example: "winget upgrade",
+        usage_note: "Solo consulta y muestra la lista; no cambia nada hasta que confirmes.",
         keywords: "actualizar update upgrade apps winget",
         safe_to_run: true,
     },
@@ -478,6 +622,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Actualiza de golpe todas las aplicaciones gestionadas por winget.",
         command: "winget upgrade --all",
         example: "winget upgrade --all",
+        usage_note: "Mantiene todas tus herramientas de desarrollo al día con un comando.",
         keywords: "actualizar todo upgrade all winget",
         safe_to_run: false,
     },
@@ -489,6 +634,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Muestra archivos modificados, nuevos y rama actual en Git.",
         command: "git status",
         example: "git status",
+        usage_note: "Úsalo antes de hacer commit para ver qué archivos cambiaron.",
         keywords: "git cambios estado rama status",
         safe_to_run: true,
     },
@@ -498,7 +644,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Both,
         description: "Agrega todos los archivos modificados al siguiente commit.",
         command: "git add .",
-        example: "git add .",
+        example: "git add src\\app.rs",
+        usage_note: "Con punto (.) agregas todo; también puedes pasar un solo archivo.",
         keywords: "git stage agregar cambios",
         safe_to_run: false,
     },
@@ -509,6 +656,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Guarda una foto de los cambios preparados con un mensaje.",
         command: "git commit -m \"\"",
         example: "git commit -m \"feat: nueva pantalla\"",
+        usage_note: "Escribe un resumen corto dentro de las comillas describiendo tu cambio.",
         keywords: "git guardar confirmar commit mensaje",
         safe_to_run: false,
     },
@@ -518,7 +666,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Both,
         description: "Envía tus commits locales al repositorio remoto.",
         command: "git push",
-        example: "git push",
+        example: "git push origin main",
+        usage_note: "Publica tus commits locales en la rama main de GitHub.",
         keywords: "git subir publicar github push",
         safe_to_run: false,
     },
@@ -528,7 +677,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Both,
         description: "Trae y fusiona los cambios más recientes desde GitHub.",
         command: "git pull",
-        example: "git pull",
+        example: "git pull origin main",
+        usage_note: "Sincroniza tu carpeta local antes de empezar a editar código.",
         keywords: "git bajar actualizar descargar pull",
         safe_to_run: false,
     },
@@ -539,6 +689,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Muestra el historial compacto de commits recientes.",
         command: "git log --oneline -n 10",
         example: "git log --oneline -n 10",
+        usage_note: "Cada línea muestra el código corto (hash) y título del commit.",
         keywords: "git historial log commits",
         safe_to_run: true,
     },
@@ -550,6 +701,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Borra el texto visible de la consola para empezar limpio.",
         command: "cls",
         example: "cls",
+        usage_note: "También alinea el cursor si un programa dejó la pantalla desordenada.",
         keywords: "limpiar clear borrar pantalla consola",
         safe_to_run: true,
     },
@@ -560,6 +712,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Muestra los programas en ejecución y su consumo de memoria.",
         command: "ps",
         example: "ps node",
+        usage_note: "Escribe ps node o ps chrome para filtrar un programa específico.",
         keywords: "procesos tareas ram cpu get-process powershell",
         safe_to_run: true,
     },
@@ -569,7 +722,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Cmd,
         description: "Lista todos los programas en ejecución y su PID en CMD.",
         command: "tasklist",
-        example: "tasklist",
+        example: "tasklist | findstr /i node",
+        usage_note: "Combínalo con findstr para ubicar rápido si node o python está corriendo.",
         keywords: "procesos tareas ram cpu tasklist pid cmd",
         safe_to_run: true,
     },
@@ -580,6 +734,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Detiene a la fuerza un programa por su nombre.",
         command: "kill -Name ",
         example: "kill -Name node",
+        usage_note: "Cierra todos los procesos llamados node si un servidor quedó trabado.",
         keywords: "matar cerrar detener proceso colgado stop-process powershell",
         safe_to_run: false,
     },
@@ -590,6 +745,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Finaliza a la fuerza un programa por nombre de ejecutable (.exe).",
         command: "taskkill /f /im ",
         example: "taskkill /f /im node.exe",
+        usage_note: "Incluye .exe al final; /f fuerza el cierre inmediato.",
         keywords: "matar cerrar detener proceso colgado taskkill cmd",
         safe_to_run: false,
     },
@@ -599,7 +755,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Both,
         description: "Muestra tus adaptadores de red e IP local en Windows.",
         command: "ipconfig",
-        example: "ipconfig",
+        example: "ipconfig /all",
+        usage_note: "Busca 'Dirección IPv4' para compartir tu servidor local en tu Wi-Fi.",
         keywords: "red wifi internet ip network",
         safe_to_run: true,
     },
@@ -610,6 +767,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Muestra PATH y todas las variables activas de tu sesión CMD.",
         command: "set",
         example: "set PATH",
+        usage_note: "Útil para confirmar si una herramienta (como agy o node) está en PATH.",
         keywords: "variables entorno path env set cmd",
         safe_to_run: true,
     },
@@ -620,6 +778,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Lista los comandos que has ejecutado en esta sesión.",
         command: "history",
         example: "history",
+        usage_note: "Muestra todo lo que ejecutaste hoy para reutilizar comandos largos.",
         keywords: "historial anteriores comandos usados powershell",
         safe_to_run: true,
     },
@@ -630,6 +789,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Muestra los comandos ejecutados en la sesión actual de CMD.",
         command: "doskey /history",
         example: "doskey /history",
+        usage_note: "En CMD también puedes pulsar F7 para elegir del historial con flechas.",
         keywords: "historial anteriores comandos usados doskey cmd",
         safe_to_run: true,
     },
@@ -639,7 +799,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::Cmd,
         description: "Muestra versión de Windows, RAM, procesador y red.",
         command: "systeminfo",
-        example: "systeminfo",
+        example: "systeminfo | findstr /B /C:\"OS\"",
+        usage_note: "Muestra un resumen técnico completo de tu PC con Windows.",
         keywords: "sistema windows ram pc especificaciones systeminfo cmd",
         safe_to_run: true,
     },
@@ -650,6 +811,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Muestra ejemplos reales de cualquier comando de PowerShell.",
         command: "Get-Help ",
         example: "Get-Help Copy-Item -Examples",
+        usage_note: "Cambia Copy-Item por cualquier comando para ver ejemplos de Microsoft.",
         keywords: "ayuda manual ejemplos documentacion help powershell",
         safe_to_run: false,
     },
@@ -660,6 +822,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Muestra la documentación y opciones de cualquier comando CMD.",
         command: "help ",
         example: "help xcopy",
+        usage_note: "También funciona escribir el comando seguido de /? (ej. dir /?).",
         keywords: "ayuda manual opciones documentacion help cmd",
         safe_to_run: false,
     },
@@ -669,7 +832,8 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         shell: CommandShell::PowerShell,
         description: "Muestra todos los atajos cortos (como ls, cp, mv, rm).",
         command: "Get-Alias",
-        example: "Get-Alias",
+        example: "Get-Alias ls",
+        usage_note: "Descubre a qué comando largo equivale cada atajo corto.",
         keywords: "alias atajos equivalencias comandos powershell",
         safe_to_run: true,
     },
@@ -681,6 +845,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Abre el agente oficial Antigravity CLI en la carpeta actual.",
         command: "agy",
         example: "agy",
+        usage_note: "Entra primero a la carpeta de tu proyecto y corre agy ahí.",
         keywords: "ia agente google antigravity agy cli chat",
         safe_to_run: true,
     },
@@ -691,6 +856,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Comprueba que agy está en tu PATH y muestra su versión.",
         command: "agy --version",
         example: "agy --version",
+        usage_note: "Si responde con un número de versión, agy ya quedó listo para usar.",
         keywords: "version agy antigravity verificar comprobar",
         safe_to_run: true,
     },
@@ -701,6 +867,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Verifica desde qué carpeta del PATH se está ejecutando agy.",
         command: "where agy",
         example: "where agy",
+        usage_note: "Imprime la ruta exacta de agy.exe (ej. AppData\\Local\\agy\\bin\\agy.exe).",
         keywords: "donde ruta path ejecutable where agy cmd",
         safe_to_run: true,
     },
@@ -711,6 +878,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Descarga e instala la última versión de agy en PowerShell.",
         command: "irm https://antigravity.google/cli/install.ps1 | iex",
         example: "irm https://antigravity.google/cli/install.ps1 | iex",
+        usage_note: "Puede tardar unos segundos descargando; al terminar abre una pestaña nueva.",
         keywords: "instalar actualizar antigravity agy cli powershell",
         safe_to_run: false,
     },
@@ -721,6 +889,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Descarga y ejecuta el instalador oficial de agy para CMD.",
         command: "curl -fsSL https://antigravity.google/cli/install.cmd -o install.cmd && install.cmd && del install.cmd",
         example: "curl -fsSL https://antigravity.google/cli/install.cmd -o install.cmd && install.cmd && del install.cmd",
+        usage_note: "Baja el script, instala agy.exe y borra el instalador temporal al final.",
         keywords: "instalar actualizar antigravity agy cli cmd curl",
         safe_to_run: false,
     },
@@ -731,6 +900,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Abre una sesión interactiva de Gemini CLI en la carpeta actual.",
         command: "gemini",
         example: "gemini",
+        usage_note: "Inicia el chat de Gemini con contexto de los archivos de esta carpeta.",
         keywords: "ia agente google gemini cli chat",
         safe_to_run: true,
     },
@@ -741,6 +911,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Instala globalmente Gemini CLI usando npm (requiere Node.js).",
         command: "npm install -g @google/gemini-cli",
         example: "npm install -g @google/gemini-cli",
+        usage_note: "Solo necesitas correrlo una vez; luego podrás usar 'gemini' en cualquier carpeta.",
         keywords: "instalar gemini cli npm google agente ia",
         safe_to_run: false,
     },
@@ -751,6 +922,7 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         description: "Actualiza Gemini CLI a la última versión publicada en npm.",
         command: "npm update -g @google/gemini-cli",
         example: "npm update -g @google/gemini-cli",
+        usage_note: "Trae las últimas funciones y modelos soportados por Gemini CLI.",
         keywords: "actualizar update gemini cli npm",
         safe_to_run: false,
     },
@@ -774,6 +946,7 @@ pub fn filter_quick_commands(
                 || cmd.description.to_lowercase().contains(&q)
                 || cmd.command.to_lowercase().contains(&q)
                 || cmd.example.to_lowercase().contains(&q)
+                || cmd.usage_note.to_lowercase().contains(&q)
                 || cmd.keywords.to_lowercase().contains(&q)
                 || cmd.category.label_es().to_lowercase().contains(&q)
                 || cmd.shell.badge().to_lowercase().contains(&q)
@@ -809,6 +982,45 @@ mod tests {
         let by_keyword =
             filter_quick_commands(CommandShellFilter::Cmd, CommandCategory::All, "papelera");
         assert!(by_keyword.iter().any(|c| c.command.starts_with("del")));
+    }
+
+    #[test]
+    fn every_quick_command_has_usage_example_and_note() {
+        for cmd in QUICK_COMMANDS {
+            assert!(!cmd.example.trim().is_empty(), "falta ejemplo en {}", cmd.title);
+            assert!(
+                !cmd.usage_note.trim().is_empty(),
+                "falta nota de uso en {}",
+                cmd.title
+            );
+        }
+    }
+
+    #[test]
+    fn builds_cd_command_without_typing_base_user_directory() {
+        let base = Path::new("/Users/JOEL LUGO/Downloads");
+
+        // Subcarpeta simple en PowerShell y CMD
+        let ps = build_cd_command(base, "waston-windows-x86_64", false);
+        assert!(ps.starts_with("cd \""));
+        assert!(ps.contains("JOEL LUGO"));
+        assert!(ps.contains("waston-windows-x86_64"));
+
+        let cmd = build_cd_command(base, "waston-windows-x86_64", true);
+        assert!(cmd.starts_with("cd /d \""));
+        assert!(cmd.contains("waston-windows-x86_64"));
+
+        // Subcarpeta vacía salta directo al directorio base
+        assert_eq!(
+            build_cd_command(base, "", true),
+            "cd /d \"/Users/JOEL LUGO/Downloads\""
+        );
+
+        // Ruta absoluta explícita con unidad de Windows se respeta sin duplicar base
+        assert_eq!(
+            build_cd_command(base, "D:\\Proyectos\\app", true),
+            "cd /d \"D:\\Proyectos\\app\""
+        );
     }
 
     #[test]

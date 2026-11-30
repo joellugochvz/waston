@@ -7,8 +7,8 @@ pub mod pty;
 pub mod session;
 
 pub use commands::{
-    filter_quick_commands, CommandCategory, CommandShell, CommandShellFilter, QuickCommand,
-    QUICK_COMMANDS,
+    build_cd_command, filter_quick_commands, list_subfolders, BaseFolderPreset, CommandCategory,
+    CommandShell, CommandShellFilter, QuickCommand, QUICK_COMMANDS,
 };
 pub use config::WastonConfig;
 pub use detector::{AgentKind, SessionStatus};

@@ -1,17 +1,23 @@
 use crate::theme::{
     draw_chevron_icon, draw_search_icon, ACCENT_BLUE, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER,
-    BG_TERMINAL, BORDER_STRONG, BORDER_SUBTLE, DELTA_POS_TEXT, STATUS_WORKING, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    BG_TERMINAL, BORDER_STRONG, BORDER_SUBTLE, DELTA_POS_TEXT, STATUS_WAITING, STATUS_WORKING,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use eframe::egui::{self, Color32, CornerRadius, FontId, Sense, Stroke, Vec2};
-use term_core::{filter_quick_commands, CommandCategory, CommandShell, CommandShellFilter};
+use eframe::egui::{self, Color32, CornerRadius, FontId, Key, Sense, Stroke, Vec2};
+use std::path::{Path, PathBuf};
+use term_core::{
+    build_cd_command, filter_quick_commands, list_subfolders, BaseFolderPreset, CommandCategory,
+    CommandShell, CommandShellFilter,
+};
 
 pub enum CommandsPanelAction {
     Close,
     /// Escribe el comando en la terminal SIN Enter para editarlo antes de correr.
     InsertCommand(String),
-    /// Escribe el comando y pulsa Enter (solo comandos seguros sin placeholders).
+    /// Escribe el comando y pulsa Enter (solo comandos seguros o navegación `cd`).
     RunCommand(String),
+    /// Guarda o limpia la carpeta base inicial para futuras pestañas.
+    SetDefaultCwd(Option<PathBuf>),
 }
 
 pub struct CommandsPanelState {
@@ -19,6 +25,11 @@ pub struct CommandsPanelState {
     pub shell_filter: CommandShellFilter,
     pub category: CommandCategory,
     pub focus_search: bool,
+    pub show_quick_jump: bool,
+    pub base_preset: BaseFolderPreset,
+    pub subpath_input: String,
+    pub cached_base_path: Option<PathBuf>,
+    pub cached_subfolders: Vec<String>,
     pub show_shortcuts: bool,
     pub copied_feedback: Option<(String, std::time::Instant)>,
 }
@@ -30,15 +41,39 @@ impl Default for CommandsPanelState {
             shell_filter: CommandShellFilter::PowerShell,
             category: CommandCategory::All,
             focus_search: false,
+            show_quick_jump: true,
+            base_preset: BaseFolderPreset::Home,
+            subpath_input: String::new(),
+            cached_base_path: None,
+            cached_subfolders: Vec::new(),
             show_shortcuts: false,
             copied_feedback: None,
         }
     }
 }
 
+impl CommandsPanelState {
+    pub fn refresh_subfolders(&mut self) {
+        let path = self.base_preset.resolve_path();
+        self.cached_subfolders = list_subfolders(&path, 24);
+        self.cached_base_path = Some(path);
+    }
+
+    fn current_base_path(&mut self) -> PathBuf {
+        let path = self.base_preset.resolve_path();
+        if self.cached_base_path.as_ref() != Some(&path) {
+            self.cached_subfolders = list_subfolders(&path, 24);
+            self.cached_base_path = Some(path.clone());
+        }
+        path
+    }
+}
+
 pub fn render_commands_panel(
     ctx: &egui::Context,
     state: &mut CommandsPanelState,
+    active_is_cmd: bool,
+    pinned_default_cwd: Option<&Path>,
 ) -> Option<CommandsPanelAction> {
     let mut action = None;
 
@@ -48,8 +83,11 @@ pub fn render_commands_panel(
         }
     }
 
+    // Para comandos `cd` rápidos usamos la consola real de la pestaña activa
+    let cd_uses_cmd = active_is_cmd;
+
     egui::SidePanel::right("waston_commands_panel")
-        .exact_width(362.0)
+        .exact_width(386.0)
         .resizable(false)
         .frame(
             egui::Frame::NONE
@@ -58,7 +96,7 @@ pub fn render_commands_panel(
                 .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
-            // Cabecera del panel
+            // 1. Cabecera del panel
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
@@ -68,7 +106,7 @@ pub fn render_commands_panel(
                             .color(TEXT_PRIMARY),
                     );
                     ui.label(
-                        egui::RichText::new("Referencia PowerShell y CMD · clic para insertar")
+                        egui::RichText::new("PowerShell y CMD · ejemplos y acceso rápido")
                             .size(11.0)
                             .color(TEXT_MUTED),
                     );
@@ -101,15 +139,258 @@ pub fn render_commands_panel(
                 });
             });
 
-            ui.add_space(9.0);
+            ui.add_space(8.0);
 
-            // Selector de consola: PowerShell | CMD | Todos
+            // 2. Tarjeta "Ir rápido a carpeta" (ahorra escribir C:\Users\TuNombre\...)
+            let base_path = state.current_base_path();
+            egui::Frame::NONE
+                .fill(BG_CARD)
+                .corner_radius(CornerRadius::same(8))
+                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+
+                    // Cabecera colapsable de la tarjeta
+                    let (hdr_r, hdr_resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 20.0),
+                        Sense::click(),
+                    );
+                    draw_chevron_icon(
+                        ui.painter(),
+                        egui::Pos2::new(hdr_r.min.x + 6.0, hdr_r.center().y),
+                        state.show_quick_jump,
+                        TEXT_SECONDARY,
+                    );
+                    ui.painter().text(
+                        egui::Pos2::new(hdr_r.min.x + 17.0, hdr_r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "Ir rápido a carpeta",
+                        FontId::proportional(11.8),
+                        TEXT_PRIMARY,
+                    );
+                    ui.painter().text(
+                        egui::Pos2::new(hdr_r.max.x, hdr_r.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        "sin escribir Users\\...",
+                        FontId::proportional(10.0),
+                        TEXT_MUTED,
+                    );
+                    if hdr_resp.clicked() {
+                        state.show_quick_jump = !state.show_quick_jump;
+                    }
+
+                    if state.show_quick_jump {
+                        ui.add_space(6.0);
+
+                        // 4 botones directos de carpetas del usuario
+                        ui.horizontal(|ui| {
+                            let btn_w = ((ui.available_width() - 18.0) / 4.0).max(66.0);
+                            for preset in BaseFolderPreset::ALL {
+                                let active = state.base_preset == preset;
+                                let (r, resp) =
+                                    ui.allocate_exact_size(Vec2::new(btn_w, 24.0), Sense::click());
+                                let fill = if active {
+                                    BG_ACTIVE
+                                } else if resp.hovered() {
+                                    BG_HOVER
+                                } else {
+                                    BG_TERMINAL
+                                };
+                                ui.painter().rect_filled(r, CornerRadius::same(5), fill);
+                                ui.painter().rect_stroke(
+                                    r,
+                                    CornerRadius::same(5),
+                                    Stroke::new(
+                                        1.0_f32,
+                                        if active { ACCENT_BLUE } else { BORDER_SUBTLE },
+                                    ),
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.painter().text(
+                                    r.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    preset.label_es(),
+                                    FontId::proportional(10.6),
+                                    if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
+                                );
+                                if resp.clicked() {
+                                    state.base_preset = preset;
+                                    let chosen = state.current_base_path();
+                                    let cmd =
+                                        build_cd_command(&chosen, &state.subpath_input, cd_uses_cmd);
+                                    action = Some(CommandsPanelAction::RunCommand(cmd));
+                                }
+                                resp.on_hover_text(format!(
+                                    "Ir directo a {} ({})",
+                                    preset.label_es(),
+                                    preset.resolve_path().display()
+                                ));
+                            }
+                        });
+
+                        ui.add_space(6.0);
+
+                        // Campo rápido de subcarpeta (se antepone automáticamente el directorio base)
+                        let mut trigger_go = false;
+                        ui.horizontal(|ui| {
+                            egui::Frame::NONE
+                                .fill(BG_TERMINAL)
+                                .corner_radius(CornerRadius::same(5))
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .inner_margin(egui::Margin::symmetric(7, 4))
+                                .show(ui, |ui| {
+                                    let edit = ui.add(
+                                        egui::TextEdit::singleline(&mut state.subpath_input)
+                                            .hint_text(
+                                                egui::RichText::new(
+                                                    "Subcarpeta (ej: mi-proyecto)…",
+                                                )
+                                                .size(11.0)
+                                                .color(TEXT_MUTED),
+                                            )
+                                            .frame(false)
+                                            .desired_width((ui.available_width() - 62.0).max(120.0)),
+                                    );
+                                    if edit.lost_focus()
+                                        && ui.input(|i| i.key_pressed(Key::Enter))
+                                    {
+                                        trigger_go = true;
+                                    }
+                                });
+
+                            let go_resp = ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new("Ir")
+                                        .size(11.0)
+                                        .strong()
+                                        .color(DELTA_POS_TEXT),
+                                )
+                                .fill(Color32::from_rgba_premultiplied(20, 46, 32, 220))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 86, 56)))
+                                .corner_radius(CornerRadius::same(5)),
+                            );
+                            if go_resp.clicked() {
+                                trigger_go = true;
+                            }
+                            go_resp.on_hover_text(
+                                "Ejecuta cd con el directorio base completo automáticamente",
+                            );
+                        });
+
+                        if trigger_go {
+                            let cmd =
+                                build_cd_command(&base_path, &state.subpath_input, cd_uses_cmd);
+                            action = Some(CommandsPanelAction::RunCommand(cmd));
+                        }
+
+                        // Chips clicables de subcarpetas reales dentro de la base seleccionada
+                        let sub_filter = state.subpath_input.trim().to_lowercase();
+                        let matching_subs: Vec<&String> = state
+                            .cached_subfolders
+                            .iter()
+                            .filter(|name| {
+                                sub_filter.is_empty()
+                                    || name.to_lowercase().contains(&sub_filter)
+                            })
+                            .take(6)
+                            .collect();
+
+                        if !matching_subs.is_empty() {
+                            ui.add_space(5.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                for folder_name in matching_subs {
+                                    let chip_label = truncate_middle(folder_name, 20);
+                                    let chip_resp = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new(chip_label)
+                                                .font(FontId::monospace(10.0))
+                                                .color(STATUS_WAITING),
+                                        )
+                                        .fill(Color32::from_rgb(16, 22, 30))
+                                        .stroke(Stroke::new(
+                                            1.0_f32,
+                                            Color32::from_rgb(30, 46, 66),
+                                        ))
+                                        .corner_radius(CornerRadius::same(4)),
+                                    );
+                                    if chip_resp.clicked() {
+                                        let cmd =
+                                            build_cd_command(&base_path, folder_name, cd_uses_cmd);
+                                        action = Some(CommandsPanelAction::RunCommand(cmd));
+                                    }
+                                    chip_resp.on_hover_text(format!(
+                                        "Entrar a {}",
+                                        base_path.join(folder_name).display()
+                                    ));
+                                }
+                            });
+                        }
+
+                        ui.add_space(5.0);
+
+                        // Pie de la tarjeta: muestra la base real + opción de fijarla al abrir Waston
+                        ui.horizontal(|ui| {
+                            let base_display =
+                                truncate_middle(&base_path.to_string_lossy(), 33);
+                            ui.label(
+                                egui::RichText::new(format!("Base: {base_display}"))
+                                    .font(FontId::monospace(9.6))
+                                    .color(TEXT_MUTED),
+                            );
+
+                            let is_pinned = pinned_default_cwd == Some(base_path.as_path());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let pin_label = if is_pinned {
+                                        "Inicio fijado"
+                                    } else {
+                                        "Fijar inicio"
+                                    };
+                                    let pin_resp = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new(pin_label)
+                                                .size(9.8)
+                                                .color(if is_pinned {
+                                                    DELTA_POS_TEXT
+                                                } else {
+                                                    TEXT_SECONDARY
+                                                }),
+                                        )
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE),
+                                    );
+                                    if pin_resp.clicked() {
+                                        if is_pinned {
+                                            action = Some(CommandsPanelAction::SetDefaultCwd(None));
+                                        } else {
+                                            action = Some(CommandsPanelAction::SetDefaultCwd(
+                                                Some(base_path.clone()),
+                                            ));
+                                        }
+                                    }
+                                    pin_resp.on_hover_text(if is_pinned {
+                                        "Quitar carpeta inicial fija al abrir nuevas pestañas"
+                                    } else {
+                                        "Abrir automáticamente futuras pestañas en esta carpeta base"
+                                    });
+                                },
+                            );
+                        });
+                    }
+                });
+
+            ui.add_space(8.0);
+
+            // 3. Selector de consola: PowerShell | CMD | Todos
             ui.horizontal(|ui| {
                 let pill_w = ((ui.available_width() - 12.0) / 3.0).max(70.0);
                 for shell_f in CommandShellFilter::ALL_FILTERS {
                     let active = state.shell_filter == shell_f;
                     let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(pill_w, 25.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::new(pill_w, 24.0), Sense::click());
                     let fill = if active {
                         BG_ACTIVE
                     } else if resp.hovered() {
@@ -136,7 +417,7 @@ pub fn render_commands_panel(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         shell_f.label_es(),
-                        FontId::proportional(11.3),
+                        FontId::proportional(11.2),
                         if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
                     );
                     if resp.clicked() {
@@ -145,14 +426,14 @@ pub fn render_commands_panel(
                 }
             });
 
-            ui.add_space(8.0);
+            ui.add_space(7.0);
 
-            // Buscador instantáneo
+            // 4. Buscador instantáneo
             egui::Frame::NONE
                 .fill(BG_CARD)
                 .corner_radius(CornerRadius::same(7))
                 .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .inner_margin(egui::Margin::symmetric(8, 6))
+                .inner_margin(egui::Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let (icon_r, _) =
@@ -161,8 +442,10 @@ pub fn render_commands_panel(
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut state.search_query)
                                 .hint_text(
-                                    egui::RichText::new("Buscar: dir, instalar, carpeta, borrar, git…")
-                                        .color(TEXT_MUTED),
+                                    egui::RichText::new(
+                                        "Buscar: dir, instalar, carpeta, borrar, git…",
+                                    )
+                                    .color(TEXT_MUTED),
                                 )
                                 .frame(false)
                                 .desired_width(ui.available_width() - 20.0),
@@ -186,9 +469,9 @@ pub fn render_commands_panel(
                     });
                 });
 
-            ui.add_space(8.0);
+            ui.add_space(7.0);
 
-            // Píldoras de categoría
+            // 5. Píldoras de categoría
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
                 for cat in CommandCategory::ALL_FILTERS {
@@ -196,7 +479,7 @@ pub fn render_commands_panel(
                     let resp = ui.add(
                         egui::Button::new(
                             egui::RichText::new(cat.label_es())
-                                .size(11.0)
+                                .size(10.8)
                                 .color(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }),
                         )
                         .fill(if active { BG_ACTIVE } else { BG_CARD })
@@ -212,11 +495,11 @@ pub fn render_commands_panel(
                 }
             });
 
-            ui.add_space(8.0);
+            ui.add_space(7.0);
             ui.separator();
-            ui.add_space(6.0);
+            ui.add_space(5.0);
 
-            // Lista de comandos filtrados
+            // 6. Lista de comandos filtrados con ejemplos de uso prácticos
             let filtered =
                 filter_quick_commands(state.shell_filter, state.category, &state.search_query);
             let footer_h = if state.show_shortcuts { 172.0 } else { 36.0 };
@@ -248,7 +531,7 @@ pub fn render_commands_panel(
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         egui::RichText::new(cmd.title)
-                                            .size(12.5)
+                                            .size(12.4)
                                             .strong()
                                             .color(TEXT_PRIMARY),
                                     );
@@ -290,30 +573,55 @@ pub fn render_commands_panel(
 
                                 ui.label(
                                     egui::RichText::new(cmd.description)
-                                        .size(11.2)
+                                        .size(11.0)
                                         .color(TEXT_SECONDARY),
                                 );
 
                                 ui.add_space(5.0);
 
-                                // Caja de ejemplo monoespaciada
+                                // Caja monoespaciada: comando + ejemplo de uso concreto
                                 egui::Frame::NONE
                                     .fill(BG_TERMINAL)
                                     .corner_radius(CornerRadius::same(5))
                                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(24, 24, 30)))
-                                    .inner_margin(egui::Margin::symmetric(8, 5))
+                                    .inner_margin(egui::Margin::symmetric(8, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.label(
-                                            egui::RichText::new(cmd.example)
-                                                .font(FontId::monospace(11.5))
+                                            egui::RichText::new(cmd.command.trim())
+                                                .font(FontId::monospace(11.6))
                                                 .color(ACCENT_BLUE),
+                                        );
+
+                                        if cmd.example != cmd.command.trim() {
+                                            ui.add_space(3.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                                                ui.label(
+                                                    egui::RichText::new("Ej:")
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(TEXT_MUTED),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(cmd.example)
+                                                        .font(FontId::monospace(10.8))
+                                                        .color(DELTA_POS_TEXT),
+                                                );
+                                            });
+                                        }
+
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            egui::RichText::new(cmd.usage_note)
+                                                .size(10.3)
+                                                .color(TEXT_SECONDARY),
                                         );
                                     });
 
                                 ui.add_space(6.0);
 
-                                // Botones de acción: Insertar / Ejecutar (si es seguro) / Copiar
+                                // Botones de acción: Insertar / Ejecutar (si es seguro) / Copiar ej.
                                 ui.horizontal(|ui| {
                                     let ins_resp = ui.add(
                                         egui::Button::new(
@@ -366,7 +674,7 @@ pub fn render_commands_panel(
                                                 .as_ref()
                                                 .is_some_and(|(t, _)| t == cmd.example);
                                             let copy_label =
-                                                if is_copied { "Copiado" } else { "Copiar" };
+                                                if is_copied { "Copiado" } else { "Copiar ej." };
                                             let copy_resp = ui.add(
                                                 egui::Button::new(
                                                     egui::RichText::new(copy_label)
@@ -387,6 +695,9 @@ pub fn render_commands_panel(
                                                     std::time::Instant::now(),
                                                 ));
                                             }
+                                            copy_resp.on_hover_text(
+                                                "Copia el ejemplo completo al portapapeles",
+                                            );
                                         },
                                     );
                                 });
@@ -395,7 +706,7 @@ pub fn render_commands_panel(
                     }
                 });
 
-            // Pie fijo colapsable: trucos de teclado (adaptado a PowerShell o CMD)
+            // 7. Pie fijo colapsable: trucos de teclado (adaptado a PowerShell o CMD)
             let is_cmd_view = state.shell_filter == CommandShellFilter::Cmd;
             ui.add_space(4.0);
             ui.separator();
@@ -476,4 +787,17 @@ pub fn render_commands_panel(
         });
 
     action
+}
+
+fn truncate_middle(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars || max_chars < 6 {
+        return text.to_string();
+    }
+    let head = (max_chars - 1) / 2;
+    let tail = max_chars - 1 - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(chars[chars.len() - tail..].iter());
+    out
 }
