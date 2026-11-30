@@ -33,7 +33,11 @@ pub struct WastonApp {
 }
 
 impl WastonApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, force_demo: bool) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        force_demo: bool,
+        cli_cwd: Option<std::path::PathBuf>,
+    ) -> Self {
         apply_waston_theme(&cc.egui_ctx);
 
         let config = WastonConfig::load();
@@ -48,7 +52,9 @@ impl WastonApp {
 
         let mut sessions = SessionManager::new(Arc::clone(&wake_ui), config.notifications_enabled);
         let initial_shell = resolve_shell_option(config.default_shell);
-        let initial_cwd = config.default_cwd.clone().filter(|p| p.is_dir());
+        let initial_cwd = cli_cwd
+            .filter(|p| p.is_dir())
+            .or_else(|| config.default_cwd.clone().filter(|p| p.is_dir()));
         let startup_error = sessions
             .spawn_new_tab_with_size(
                 Some(initial_shell),

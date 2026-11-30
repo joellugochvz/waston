@@ -12,7 +12,7 @@ env:
 
 jobs:
   windows-build:
-    name: Windows x86_64 MSVC (.exe + Tests)
+    name: Windows x86_64 MSVC (Portable + Installer + Tests)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -35,7 +35,7 @@ jobs:
       - name: Build release binary (waston.exe)
         run: cargo build --release --bin waston
 
-      - name: Verify and smoke-test waston.exe
+      - name: Verify and smoke-test portable waston.exe
         shell: pwsh
         run: |
           if (-not (Test-Path "target\release\waston.exe")) {
@@ -47,9 +47,63 @@ jobs:
             throw "waston.exe --version falló con código $($proc.ExitCode)"
           }
 
-      - name: Upload waston.exe artifact
+      - name: Build Windows Installer (Waston-Setup-x86_64.exe)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            $iscc = (Get-Command iscc -ErrorAction Stop).Source
+          }
+          $versionLine = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1)
+          $appVersion = if ($versionLine) { $versionLine.Matches[0].Groups[1].Value } else { "0.1.0" }
+          Write-Host "Compilando instalador Waston v$appVersion con $iscc"
+          & $iscc "/DMyAppVersion=$appVersion" "installer\waston.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC falló con código $LASTEXITCODE"
+          }
+          if (-not (Test-Path "dist\Waston-Setup-x86_64.exe")) {
+            throw "dist\Waston-Setup-x86_64.exe no fue generado"
+          }
+          Get-Item "dist\Waston-Setup-x86_64.exe" | Format-List Name, Length, LastWriteTime
+
+      - name: Smoke-test silent install and uninstall
+        shell: pwsh
+        run: |
+          $testDir = Join-Path $env:TEMP "waston-install-smoke"
+          if (Test-Path $testDir) { Remove-Item -Recurse -Force $testDir }
+          $installProc = Start-Process -FilePath ".\dist\Waston-Setup-x86_64.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/TASKS=", "/DIR=$testDir" -Wait -PassThru
+          if ($installProc.ExitCode -ne 0) {
+            throw "Instalación silenciosa falló con código $($installProc.ExitCode)"
+          }
+          $installedExe = Join-Path $testDir "waston.exe"
+          if (-not (Test-Path $installedExe)) {
+            throw "waston.exe no se encontró en $testDir tras instalar"
+          }
+          $verProc = Start-Process -FilePath $installedExe -ArgumentList "--version" -NoNewWindow -Wait -PassThru
+          if ($verProc.ExitCode -ne 0) {
+            throw "waston.exe instalado falló --version con código $($verProc.ExitCode)"
+          }
+          $uninstaller = Join-Path $testDir "unins000.exe"
+          if (Test-Path $uninstaller) {
+            $uninstProc = Start-Process -FilePath $uninstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+            if ($uninstProc.ExitCode -ne 0) {
+              throw "Desinstalador falló con código $($uninstProc.ExitCode)"
+            }
+          }
+
+      - name: Upload portable artifact (waston-windows-x86_64)
         uses: actions/upload-artifact@v4
         with:
           name: waston-windows-x86_64
           path: target/release/waston.exe
+          if-no-files-found: error
+
+      - name: Upload installer artifact (waston-installer-windows-x86_64)
+        uses: actions/upload-artifact@v4
+        with:
+          name: waston-installer-windows-x86_64
+          path: dist/Waston-Setup-x86_64.exe
           if-no-files-found: error

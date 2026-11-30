@@ -15,7 +15,7 @@ fn main() -> eframe::Result<()> {
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Waston {} — Terminal nativa de Windows en Rust con panel Uso de agentes\n\nOpciones:\n  --demo       Iniciar con datos de ejemplo en el panel Uso de agentes\n  -V, --version Mostrar versión\n  -h, --help    Mostrar esta ayuda",
+            "Waston {} — Terminal nativa de Windows en Rust con panel Uso de agentes\n\nOpciones:\n  --cwd <RUTA>  Abrir la primera pestaña en la carpeta indicada\n  --demo        Iniciar con datos de ejemplo en el panel Uso de agentes\n  -V, --version Mostrar versión\n  -h, --help    Mostrar esta ayuda",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -29,6 +29,7 @@ fn main() -> eframe::Result<()> {
         .init();
 
     let force_demo = args.iter().any(|a| a == "--demo");
+    let cli_cwd = parse_cli_cwd(&args);
 
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -46,6 +47,36 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Waston",
         native_options,
-        Box::new(move |cc| Ok(Box::new(WastonApp::new(cc, force_demo)))),
+        Box::new(move |cc| Ok(Box::new(WastonApp::new(cc, force_demo, cli_cwd)))),
     )
+}
+
+fn parse_cli_cwd(args: &[String]) -> Option<std::path::PathBuf> {
+    let mut i = 1;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--cwd" || arg == "-d" {
+            if let Some(val) = args.get(i + 1) {
+                let p = std::path::PathBuf::from(val.trim_matches('"'));
+                if p.is_dir() {
+                    return Some(p);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--cwd=") {
+            let p = std::path::PathBuf::from(val.trim_matches('"'));
+            if p.is_dir() {
+                return Some(p);
+            }
+        } else if !arg.starts_with('-') {
+            let p = std::path::PathBuf::from(arg.trim_matches('"'));
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        i += 1;
+    }
+    None
 }
