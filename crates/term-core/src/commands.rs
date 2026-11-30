@@ -693,6 +693,149 @@ pub const QUICK_COMMANDS: &[QuickCommand] = &[
         keywords: "git historial log commits",
         safe_to_run: true,
     },
+    QuickCommand {
+        title: "Clonar repositorio",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Descarga un proyecto completo desde GitHub a una carpeta nueva.",
+        command: "git clone ",
+        example: "git clone https://github.com/usuario/proyecto.git",
+        usage_note: "Crea automáticamente la carpeta del proyecto con todo su historial.",
+        keywords: "git clonar bajar descargar github repo clone",
+        safe_to_run: false,
+    },
+    QuickCommand {
+        title: "Iniciar Git en esta carpeta",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Convierte la carpeta actual en un nuevo repositorio de Git.",
+        command: "git init",
+        example: "git init",
+        usage_note: "Úsalo una vez al comenzar un proyecto nuevo desde cero.",
+        keywords: "git iniciar crear nuevo repositorio init",
+        safe_to_run: false,
+    },
+    QuickCommand {
+        title: "Ver ramas disponibles",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Lista tus ramas locales y marca con * la rama actual.",
+        command: "git branch",
+        example: "git branch -a",
+        usage_note: "Añade -a para ver también las ramas remotas de GitHub.",
+        keywords: "git ramas branch listar ver",
+        safe_to_run: true,
+    },
+    QuickCommand {
+        title: "Crear y entrar a nueva rama",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Crea una rama nueva y cambia a ella inmediatamente.",
+        command: "git checkout -b ",
+        example: "git checkout -b feat/nueva-vista",
+        usage_note: "Ideal para probar mejoras sin tocar la rama principal (main).",
+        keywords: "git nueva rama crear cambiar checkout branch",
+        safe_to_run: false,
+    },
+    QuickCommand {
+        title: "Cambiar de rama",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Salta a otra rama existente en tu repositorio.",
+        command: "git switch ",
+        example: "git switch main",
+        usage_note: "Es la forma moderna y más segura de moverte entre ramas.",
+        keywords: "git cambiar rama moverse switch checkout main",
+        safe_to_run: false,
+    },
+    QuickCommand {
+        title: "Ver cambios línea por línea",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Muestra exactamente qué líneas editaste antes de hacer commit.",
+        command: "git diff",
+        example: "git diff --stat",
+        usage_note: "Con --stat ves el resumen por archivo; sin banderas ves cada línea.",
+        keywords: "git diferencias cambios diff revisar codigo",
+        safe_to_run: true,
+    },
+    QuickCommand {
+        title: "Guardar cambios temporalmente",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Guarda tus cambios sin commitear en un cajón temporal (stash).",
+        command: "git stash",
+        example: "git stash push -m \"cambios en menu\"",
+        usage_note: "Útil cuando necesitas cambiar de rama rápido sin hacer commit todavía.",
+        keywords: "git guardar temporal stash pausar cambios",
+        safe_to_run: false,
+    },
+    QuickCommand {
+        title: "Recuperar cambios guardados",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Devuelve a tu carpeta los últimos cambios guardados con stash.",
+        command: "git stash pop",
+        example: "git stash pop",
+        usage_note: "Restaura tu trabajo pendiente y lo saca de la lista de stash.",
+        keywords: "git recuperar restaurar stash pop volver",
+        safe_to_run: false,
+    },
+    QuickCommand {
+        title: "Descartar cambios de archivo",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Revierte un archivo modificado al estado del último commit.",
+        command: "git restore ",
+        example: "git restore src\\app.rs",
+        usage_note: "Cuidado: borra tus ediciones locales no guardadas en ese archivo.",
+        keywords: "git descartar revertir deshacer restore archivo",
+        safe_to_run: false,
+    },
+    QuickCommand {
+        title: "Fusionar otra rama aquí",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Integra los commits de otra rama dentro de tu rama actual.",
+        command: "git merge ",
+        example: "git merge feat/nueva-vista",
+        usage_note: "Ponte primero en main (git switch main) y luego fusiona tu rama.",
+        keywords: "git fusionar unir combinar ramas merge",
+        safe_to_run: false,
+    },
+    QuickCommand {
+        title: "Ver remotos configurados",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Muestra las URLs de GitHub conectadas (origin) al repositorio.",
+        command: "git remote -v",
+        example: "git remote -v",
+        usage_note: "Confirma a qué repositorio de GitHub apunta git push y git pull.",
+        keywords: "git remoto origin url github remote",
+        safe_to_run: true,
+    },
+    QuickCommand {
+        title: "Consultar novedades remotas",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Descarga info de ramas y commits nuevos sin tocar tus archivos.",
+        command: "git fetch --all",
+        example: "git fetch --all",
+        usage_note: "A diferencia de git pull, no modifica ni fusiona tu carpeta actual.",
+        keywords: "git consultar descargar ramas fetch remoto",
+        safe_to_run: true,
+    },
+    QuickCommand {
+        title: "Deshacer último commit",
+        category: CommandCategory::Git,
+        shell: CommandShell::Both,
+        description: "Anula el último commit pero conserva todos tus cambios editados.",
+        command: "git reset --soft HEAD~1",
+        example: "git reset --soft HEAD~1",
+        usage_note: "Perfecto si te equivocaste de mensaje o faltó agregar un archivo.",
+        keywords: "git deshacer anular ultimo commit reset soft",
+        safe_to_run: false,
+    },
     // --- SISTEMA ---
     QuickCommand {
         title: "Limpiar pantalla",
@@ -1025,6 +1168,13 @@ mod tests {
 
     #[test]
     fn destructive_commands_are_never_marked_safe_to_run() {
+        let git_cmds = filter_quick_commands(CommandShellFilter::All, CommandCategory::Git, "");
+        assert!(git_cmds.len() >= 18);
+        assert!(git_cmds.iter().any(|c| c.command.starts_with("git clone")));
+        assert!(git_cmds.iter().any(|c| c.command.starts_with("git branch")));
+        assert!(git_cmds.iter().any(|c| c.command.starts_with("git stash")));
+        assert!(git_cmds.iter().any(|c| c.command.starts_with("git diff")));
+
         for cmd in QUICK_COMMANDS {
             let trimmed = cmd.command.trim();
             if trimmed.starts_with("rm")
@@ -1033,6 +1183,10 @@ mod tests {
                 || trimmed.starts_with("kill")
                 || trimmed.starts_with("taskkill")
                 || trimmed.starts_with("git push")
+                || trimmed.starts_with("git reset")
+                || trimmed.starts_with("git restore")
+                || trimmed.starts_with("git merge")
+                || trimmed.starts_with("git stash")
                 || cmd.command.ends_with(' ')
             {
                 assert!(

@@ -527,7 +527,7 @@ pub fn render_commands_panel(
                             .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                             .inner_margin(egui::Margin::symmetric(10, 8))
                             .show(ui, |ui| {
-                                // Título + insignia de shell (PS / CMD / PS·CMD) + categoría
+                                // Título + insignias coloridas de shell (PS / CMD) + categoría
                                 ui.horizontal(|ui| {
                                     ui.label(
                                         egui::RichText::new(cmd.title)
@@ -538,35 +538,44 @@ pub fn render_commands_panel(
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
                                             ui.label(
                                                 egui::RichText::new(cmd.category.label_es())
                                                     .size(10.0)
                                                     .color(TEXT_MUTED),
                                             );
-                                            let (badge_bg, badge_fg) = match cmd.shell {
-                                                CommandShell::PowerShell => (
-                                                    Color32::from_rgb(20, 32, 52),
-                                                    ACCENT_BLUE,
-                                                ),
-                                                CommandShell::Cmd => (
-                                                    Color32::from_rgb(46, 34, 18),
-                                                    STATUS_WORKING,
-                                                ),
-                                                CommandShell::Both => {
-                                                    (Color32::from_rgb(24, 24, 32), TEXT_SECONDARY)
-                                                }
-                                            };
-                                            egui::Frame::NONE
-                                                .fill(badge_bg)
-                                                .corner_radius(CornerRadius::same(4))
-                                                .inner_margin(egui::Margin::symmetric(5, 1))
-                                                .show(ui, |ui| {
-                                                    ui.label(
-                                                        egui::RichText::new(cmd.shell.badge())
-                                                            .font(FontId::monospace(9.2))
-                                                            .color(badge_fg),
+                                            match cmd.shell {
+                                                CommandShell::PowerShell => {
+                                                    draw_shell_badge(
+                                                        ui,
+                                                        "PS",
+                                                        Color32::from_rgb(20, 32, 52),
+                                                        ACCENT_BLUE,
                                                     );
-                                                });
+                                                }
+                                                CommandShell::Cmd => {
+                                                    draw_shell_badge(
+                                                        ui,
+                                                        "CMD",
+                                                        Color32::from_rgb(46, 34, 18),
+                                                        STATUS_WORKING,
+                                                    );
+                                                }
+                                                CommandShell::Both => {
+                                                    draw_shell_badge(
+                                                        ui,
+                                                        "CMD",
+                                                        Color32::from_rgb(46, 34, 18),
+                                                        STATUS_WORKING,
+                                                    );
+                                                    draw_shell_badge(
+                                                        ui,
+                                                        "PS",
+                                                        Color32::from_rgb(20, 32, 52),
+                                                        ACCENT_BLUE,
+                                                    );
+                                                }
+                                            }
                                         },
                                     );
                                 });
@@ -787,6 +796,20 @@ pub fn render_commands_panel(
         });
 
     action
+}
+
+fn draw_shell_badge(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) {
+    egui::Frame::NONE
+        .fill(bg)
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(egui::Margin::symmetric(5, 1))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(label)
+                    .font(FontId::monospace(9.2))
+                    .color(fg),
+            );
+        });
 }
 
 fn truncate_middle(text: &str, max_chars: usize) -> String {
