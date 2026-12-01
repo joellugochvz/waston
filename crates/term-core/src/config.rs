@@ -11,6 +11,8 @@ pub struct WastonConfig {
     pub default_shell: ShellKind,
     #[serde(default)]
     pub default_cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub favorite_folders: [String; 4],
     pub extra_log_paths: Vec<PathBuf>,
 }
 
@@ -22,12 +24,30 @@ impl Default for WastonConfig {
             sidebar_visible: true,
             default_shell: ShellKind::PowerShell7,
             default_cwd: None,
+            favorite_folders: Default::default(),
             extra_log_paths: Vec::new(),
         }
     }
 }
 
 impl WastonConfig {
+    pub fn favorite_folder(&self, slot: usize) -> Option<PathBuf> {
+        let raw = self.favorite_folders.get(slot)?.trim();
+        if raw.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(raw))
+        }
+    }
+
+    pub fn set_favorite_folder(&mut self, slot: usize, path: Option<PathBuf>) {
+        if let Some(entry) = self.favorite_folders.get_mut(slot) {
+            *entry = path
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+        }
+    }
+
     pub fn config_path() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -69,17 +89,25 @@ mod tests {
 
     #[test]
     fn config_round_trips_toml() {
-        let cfg = WastonConfig {
+        let mut cfg = WastonConfig {
             font_size: 15.0,
             notifications_enabled: false,
             extra_log_paths: vec![PathBuf::from("C:\\logs\\gemini")],
             ..Default::default()
         };
+        cfg.set_favorite_folder(0, Some(PathBuf::from("D:\\Proyectos\\waston")));
+        cfg.set_favorite_folder(2, Some(PathBuf::from("D:\\Musica")));
 
         let serialized = toml::to_string_pretty(&cfg).unwrap();
         let parsed: WastonConfig = toml::from_str(&serialized).unwrap();
         assert!((parsed.font_size - 15.0).abs() < f32::EPSILON);
         assert!(!parsed.notifications_enabled);
         assert_eq!(parsed.extra_log_paths.len(), 1);
+        assert_eq!(
+            parsed.favorite_folder(0),
+            Some(PathBuf::from("D:\\Proyectos\\waston"))
+        );
+        assert_eq!(parsed.favorite_folder(1), None);
+        assert_eq!(parsed.favorite_folder(2), Some(PathBuf::from("D:\\Musica")));
     }
 }

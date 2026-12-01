@@ -251,6 +251,42 @@ pub fn draw_tools_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
     }
 }
 
+/// Dibuja una estrellita vectorial nítida de 5 puntas (rellena o contorno) para carpetas favoritas.
+pub fn draw_star_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    filled: bool,
+    color: Color32,
+) {
+    let inner_r = radius * 0.44;
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::PI / 5.0;
+        let r = if i % 2 == 0 { radius } else { inner_r };
+        pts.push(Pos2::new(
+            center.x + angle.cos() * r,
+            center.y + angle.sin() * r,
+        ));
+    }
+    if filled {
+        // Dibujar los 5 triángulos desde el centro para evitar artefactos de polígonos cóncavos
+        for i in 0..10 {
+            let p1 = pts[i];
+            let p2 = pts[(i + 1) % 10];
+            painter.add(egui::Shape::convex_polygon(
+                vec![center, p1, p2],
+                color,
+                Stroke::NONE,
+            ));
+        }
+    } else {
+        for i in 0..10 {
+            painter.line_segment([pts[i], pts[(i + 1) % 10]], Stroke::new(1.0_f32, color));
+        }
+    }
+}
+
 /// Dibuja un spinner vectorial animado (arco de ~250°) sin depender de fuentes Unicode.
 pub fn draw_spinner_arc(
     painter: &egui::Painter,

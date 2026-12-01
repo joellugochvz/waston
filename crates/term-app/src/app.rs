@@ -430,8 +430,9 @@ impl eframe::App for WastonApp {
                 }
             }
 
-            // Panel lateral derecho: librería de comandos rápidos PowerShell y CMD
+            // Panel lateral derecho: herramientas (navegación de carpetas + comandos rápidos)
             if self.commands_open {
+                let active_session_id = self.sessions.active_session_id();
                 let (active_is_cmd, active_cwd) = self
                     .sessions
                     .active_session()
@@ -445,9 +446,11 @@ impl eframe::App for WastonApp {
                 if let Some(act) = render_commands_panel(
                     ctx,
                     &mut self.commands_state,
+                    active_session_id,
                     active_is_cmd,
                     &active_cwd,
                     self.config.default_cwd.as_deref(),
+                    &self.config.favorite_folders,
                 ) {
                     match act {
                         CommandsPanelAction::InsertCommand(cmd) => {
@@ -490,6 +493,10 @@ impl eframe::App for WastonApp {
                             if let Some(fid) = ctx.memory(|m| m.focused()) {
                                 ctx.memory_mut(|m| m.surrender_focus(fid));
                             }
+                        }
+                        CommandsPanelAction::SetFavoriteFolder { slot, path } => {
+                            self.config.set_favorite_folder(slot, path);
+                            self.config.save();
                         }
                         CommandsPanelAction::SetDefaultCwd(path) => {
                             self.config.default_cwd = path;

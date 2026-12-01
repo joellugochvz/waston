@@ -1,13 +1,13 @@
 use crate::theme::{
-    draw_chevron_icon, draw_search_icon, ACCENT_BLUE, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER,
-    BG_TERMINAL, BORDER_STRONG, BORDER_SUBTLE, DELTA_POS_TEXT, STATUS_WAITING, STATUS_WORKING,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    draw_chevron_icon, draw_search_icon, draw_star_icon, ACCENT_BLUE, BG_ACTIVE, BG_CARD,
+    BG_CHROME, BG_HOVER, BG_TERMINAL, BORDER_STRONG, BORDER_SUBTLE, DELTA_POS_TEXT,
+    STATUS_WAITING, STATUS_WORKING, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use eframe::egui::{self, Color32, CornerRadius, FontId, Key, Sense, Stroke, Vec2};
 use std::path::{Path, PathBuf};
 use term_core::{
     build_cd_command, filter_quick_commands, list_subfolders, resolve_target_dir, BaseFolderPreset,
-    CommandCategory, CommandShell, CommandShellFilter,
+    CommandCategory, CommandShell, CommandShellFilter, SessionId,
 };
 
 pub enum CommandsPanelAction {
@@ -20,6 +20,11 @@ pub enum CommandsPanelAction {
         command: String,
         target_dir: PathBuf,
     },
+    /// Guarda o limpia uno de los 4 accesos directos de carpetas favoritas del usuario.
+    SetFavoriteFolder {
+        slot: usize,
+        path: Option<PathBuf>,
+    },
     /// Guarda o limpia la carpeta base inicial para futuras pestañas.
     SetDefaultCwd(Option<PathBuf>),
 }
@@ -27,6 +32,7 @@ pub enum CommandsPanelAction {
 pub struct CommandsPanelState {
     pub search_query: String,
     pub shell_filter: CommandShellFilter,
+    pub last_synced_session: Option<(Option<SessionId>, bool)>,
     pub category: CommandCategory,
     pub focus_search: bool,
     pub show_quick_jump: bool,
@@ -43,6 +49,7 @@ impl Default for CommandsPanelState {
         Self {
             search_query: String::new(),
             shell_filter: CommandShellFilter::PowerShell,
+            last_synced_session: None,
             category: CommandCategory::All,
             focus_search: false,
             show_quick_jump: true,
@@ -75,14 +82,28 @@ impl CommandsPanelState {
             self.force_refresh_subfolders(dir);
         }
     }
+
+    fn sync_shell_for_session(&mut self, active_session_id: Option<SessionId>, active_is_cmd: bool) {
+        let key = (active_session_id, active_is_cmd);
+        if self.last_synced_session != Some(key) {
+            self.shell_filter = if active_is_cmd {
+                CommandShellFilter::Cmd
+            } else {
+                CommandShellFilter::PowerShell
+            };
+            self.last_synced_session = Some(key);
+        }
+    }
 }
 
 pub fn render_commands_panel(
     ctx: &egui::Context,
     state: &mut CommandsPanelState,
+    active_session_id: Option<SessionId>,
     active_is_cmd: bool,
     active_cwd: &Path,
     pinned_default_cwd: Option<&Path>,
+    favorite_folders: &[String; 4],
 ) -> Option<CommandsPanelAction> {
     let mut action = None;
 
@@ -92,8 +113,9 @@ pub fn render_commands_panel(
         }
     }
 
-    // Para comandos `cd` rápidos usamos la consola real de la pestaña activa
+    // Sincronizar automáticamente PowerShell ↔ CMD cuando cambia la pestaña/consola activa
     let cd_uses_cmd = active_is_cmd;
+    state.sync_shell_for_session(active_session_id, active_is_cmd);
     state.sync_subfolders_for(active_cwd);
 
     egui::SidePanel::right("waston_commands_panel")
@@ -225,6 +247,118 @@ pub fn render_commands_panel(
                                     preset.label_es(),
                                     preset_path.display()
                                 ));
+                            }
+                        });
+
+                        ui.add_space(5.0);
+
+                        // 4 carpetas favoritas personalizadas con estrellita a la izquierda del nombre
+                        ui.horizontal(|ui| {
+                            let btn_w = ((ui.available_width() - 18.0) / 4.0).max(68.0);
+                            for (slot, raw_path) in favorite_folders.iter().enumerate() {
+                                let trimmed = raw_path.trim();
+                                let saved_path = if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some(PathBuf::from(trimmed))
+                                };
+                                let is_active = saved_path
+                                    .as_deref()
+                                    .is_some_and(|p| paths_equal_ci(active_cwd, p));
+                                let (r, resp) =
+                                    ui.allocate_exact_size(Vec2::new(btn_w, 24.0), Sense::click());
+                                let fill = if is_active {
+                                    BG_ACTIVE
+                                } else if resp.hovered() {
+                                    BG_HOVER
+                                } else {
+                                    BG_TERMINAL
+                                };
+                                let border = if is_active {
+                                    ACCENT_BLUE
+                                } else if saved_path.is_some() {
+                                    Color32::from_rgb(56, 48, 28)
+                                } else {
+                                    BORDER_SUBTLE
+                                };
+                                ui.painter().rect_filled(r, CornerRadius::same(5), fill);
+                                ui.painter().rect_stroke(
+                                    r,
+                                    CornerRadius::same(5),
+                                    Stroke::new(1.0_f32, border),
+                                    egui::StrokeKind::Inside,
+                                );
+
+                                // Estrellita a la izquierda del nombre
+                                let star_center = egui::Pos2::new(r.min.x + 10.5, r.center().y);
+                                let star_color = if saved_path.is_some() {
+                                    STATUS_WORKING
+                                } else if resp.hovered() {
+                                    TEXT_SECONDARY
+                                } else {
+                                    TEXT_MUTED
+                                };
+                                draw_star_icon(
+                                    ui.painter(),
+                                    star_center,
+                                    4.4,
+                                    saved_path.is_some(),
+                                    star_color,
+                                );
+
+                                let label = if let Some(ref p) = saved_path {
+                                    let name = folder_short_name(p);
+                                    truncate_end(&name, 8)
+                                } else {
+                                    format!("Fav {}", slot + 1)
+                                };
+                                let text_color = if is_active || saved_path.is_some() {
+                                    TEXT_PRIMARY
+                                } else {
+                                    TEXT_MUTED
+                                };
+                                ui.painter().text(
+                                    egui::Pos2::new(r.min.x + 19.0, r.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    label,
+                                    FontId::proportional(10.3),
+                                    text_color,
+                                );
+
+                                if resp.clicked() {
+                                    if let Some(ref target) = saved_path {
+                                        let cmd = build_cd_command(target, "", cd_uses_cmd);
+                                        state.subpath_input.clear();
+                                        action = Some(CommandsPanelAction::NavigateTo {
+                                            command: cmd,
+                                            target_dir: target.clone(),
+                                        });
+                                    } else {
+                                        action = Some(CommandsPanelAction::SetFavoriteFolder {
+                                            slot,
+                                            path: Some(active_cwd.to_path_buf()),
+                                        });
+                                    }
+                                } else if resp.secondary_clicked() && saved_path.is_some() {
+                                    action = Some(CommandsPanelAction::SetFavoriteFolder {
+                                        slot,
+                                        path: None,
+                                    });
+                                }
+
+                                let tooltip = if let Some(ref p) = saved_path {
+                                    format!(
+                                        "{}\nClic: ir a esta carpeta · Clic derecho: quitar favorito",
+                                        p.display()
+                                    )
+                                } else {
+                                    format!(
+                                        "Clic para guardar la carpeta actual ({}) en Favorito {}",
+                                        active_cwd.display(),
+                                        slot + 1
+                                    )
+                                };
+                                resp.on_hover_text(tooltip);
                             }
                         });
 
@@ -911,6 +1045,24 @@ fn paths_equal_ci(a: &Path, b: &Path) -> bool {
     let sa = a.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
     let sb = b.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
     sa == sb
+}
+
+fn folder_short_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| path.to_string_lossy().to_string())
+}
+
+fn truncate_end(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars || max_chars < 3 {
+        return text.to_string();
+    }
+    let mut out: String = chars[..max_chars - 1].iter().collect();
+    out.push('…');
+    out
 }
 
 fn truncate_middle(text: &str, max_chars: usize) -> String {
