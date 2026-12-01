@@ -97,15 +97,14 @@ impl BaseFolderPreset {
     }
 }
 
-/// Construye un comando `cd` (PowerShell) o `cd /d` (CMD) combinando una carpeta base
-/// con una subcarpeta relativa, para evitar escribir `C:\Users\TuNombre\...` manualmente.
-pub fn build_cd_command(base_dir: &Path, relative_subpath: &str, is_cmd: bool) -> String {
+/// Resuelve la ruta de destino combinando `base_dir` con una subcarpeta relativa (o respetando rutas absolutas).
+pub fn resolve_target_dir(base_dir: &Path, relative_subpath: &str) -> PathBuf {
     let trimmed = relative_subpath
         .trim()
         .trim_matches('"')
         .trim_matches('\'');
 
-    let target: PathBuf = if trimmed.is_empty() {
+    if trimmed.is_empty() {
         base_dir.to_path_buf()
     } else if looks_like_absolute_path(trimmed) {
         PathBuf::from(trimmed)
@@ -120,8 +119,13 @@ pub fn build_cd_command(base_dir: &Path, relative_subpath: &str, is_cmd: bool) -
             }
             joined
         }
-    };
+    }
+}
 
+/// Construye un comando `cd` (PowerShell) o `cd /d` (CMD) combinando una carpeta base
+/// con una subcarpeta relativa, para evitar escribir `C:\Users\TuNombre\...` manualmente.
+pub fn build_cd_command(base_dir: &Path, relative_subpath: &str, is_cmd: bool) -> String {
+    let target = resolve_target_dir(base_dir, relative_subpath);
     let target_str = target.to_string_lossy();
     let escaped = target_str.replace('"', "");
     if is_cmd {

@@ -6,16 +6,21 @@ use crate::theme::{
 use eframe::egui::{self, Color32, CornerRadius, FontId, Key, Sense, Stroke, Vec2};
 use std::path::{Path, PathBuf};
 use term_core::{
-    build_cd_command, filter_quick_commands, list_subfolders, BaseFolderPreset, CommandCategory,
-    CommandShell, CommandShellFilter,
+    build_cd_command, filter_quick_commands, list_subfolders, resolve_target_dir, BaseFolderPreset,
+    CommandCategory, CommandShell, CommandShellFilter,
 };
 
 pub enum CommandsPanelAction {
     Close,
     /// Escribe el comando en la terminal SIN Enter para editarlo antes de correr.
     InsertCommand(String),
-    /// Escribe el comando y pulsa Enter (solo comandos seguros o navegación `cd`).
+    /// Escribe el comando y pulsa Enter (solo comandos seguros).
     RunCommand(String),
+    /// Navega en la terminal al directorio destino y sincroniza al instante el listado de carpetas.
+    NavigateTo {
+        command: String,
+        target_dir: PathBuf,
+    },
     /// Guarda o limpia la carpeta base inicial para futuras pestañas.
     SetDefaultCwd(Option<PathBuf>),
 }
@@ -26,10 +31,10 @@ pub struct CommandsPanelState {
     pub category: CommandCategory,
     pub focus_search: bool,
     pub show_quick_jump: bool,
-    pub base_preset: BaseFolderPreset,
     pub subpath_input: String,
-    pub cached_base_path: Option<PathBuf>,
+    pub cached_cwd: Option<PathBuf>,
     pub cached_subfolders: Vec<String>,
+    pub last_scan_at: Option<std::time::Instant>,
     pub show_shortcuts: bool,
     pub copied_feedback: Option<(String, std::time::Instant)>,
 }
@@ -42,10 +47,10 @@ impl Default for CommandsPanelState {
             category: CommandCategory::All,
             focus_search: false,
             show_quick_jump: true,
-            base_preset: BaseFolderPreset::Home,
             subpath_input: String::new(),
-            cached_base_path: None,
+            cached_cwd: None,
             cached_subfolders: Vec::new(),
+            last_scan_at: None,
             show_shortcuts: false,
             copied_feedback: None,
         }
@@ -53,19 +58,23 @@ impl Default for CommandsPanelState {
 }
 
 impl CommandsPanelState {
-    pub fn refresh_subfolders(&mut self) {
-        let path = self.base_preset.resolve_path();
-        self.cached_subfolders = list_subfolders(&path, 24);
-        self.cached_base_path = Some(path);
+    pub fn force_refresh_subfolders(&mut self, dir: &Path) {
+        self.cached_subfolders = list_subfolders(dir, 500);
+        self.cached_cwd = Some(dir.to_path_buf());
+        self.last_scan_at = Some(std::time::Instant::now());
     }
 
-    fn current_base_path(&mut self) -> PathBuf {
-        let path = self.base_preset.resolve_path();
-        if self.cached_base_path.as_ref() != Some(&path) {
-            self.cached_subfolders = list_subfolders(&path, 24);
-            self.cached_base_path = Some(path.clone());
+    fn sync_subfolders_for(&mut self, dir: &Path) {
+        let dir_changed = self.cached_cwd.as_deref() != Some(dir);
+        let stale = self
+            .last_scan_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
+        if dir_changed {
+            self.subpath_input.clear();
+            self.force_refresh_subfolders(dir);
+        } else if stale {
+            self.force_refresh_subfolders(dir);
         }
-        path
     }
 }
 
@@ -73,6 +82,7 @@ pub fn render_commands_panel(
     ctx: &egui::Context,
     state: &mut CommandsPanelState,
     active_is_cmd: bool,
+    active_cwd: &Path,
     pinned_default_cwd: Option<&Path>,
 ) -> Option<CommandsPanelAction> {
     let mut action = None;
@@ -85,9 +95,10 @@ pub fn render_commands_panel(
 
     // Para comandos `cd` rápidos usamos la consola real de la pestaña activa
     let cd_uses_cmd = active_is_cmd;
+    state.sync_subfolders_for(active_cwd);
 
     egui::SidePanel::right("waston_commands_panel")
-        .exact_width(386.0)
+        .exact_width(396.0)
         .resizable(false)
         .frame(
             egui::Frame::NONE
@@ -141,17 +152,27 @@ pub fn render_commands_panel(
 
             ui.add_space(8.0);
 
-            // 2. Tarjeta "Ir rápido a carpeta" (ahorra escribir C:\Users\TuNombre\...)
-            let base_path = state.current_base_path();
+            // 2. Tarjeta "Ir rápido a carpeta" sincronizada en vivo con la carpeta actual de la terminal
+            let sub_filter = state.subpath_input.trim().to_lowercase();
+            let total_folders = state.cached_subfolders.len();
+            let matching_subs: Vec<String> = state
+                .cached_subfolders
+                .iter()
+                .filter(|name| {
+                    sub_filter.is_empty() || name.to_lowercase().contains(&sub_filter)
+                })
+                .cloned()
+                .collect();
+
             egui::Frame::NONE
                 .fill(BG_CARD)
                 .corner_radius(CornerRadius::same(8))
                 .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .inner_margin(egui::Margin::symmetric(10, 8))
+                .inner_margin(egui::Margin::symmetric(10, 9))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
 
-                    // Cabecera colapsable de la tarjeta
+                    // Cabecera colapsable de la tarjeta + contador en vivo
                     let (hdr_r, hdr_resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 20.0),
                         Sense::click(),
@@ -166,14 +187,21 @@ pub fn render_commands_panel(
                         egui::Pos2::new(hdr_r.min.x + 17.0, hdr_r.center().y),
                         egui::Align2::LEFT_CENTER,
                         "Ir rápido a carpeta",
-                        FontId::proportional(11.8),
+                        FontId::proportional(12.0),
                         TEXT_PRIMARY,
                     );
+                    let count_text = if !sub_filter.is_empty() {
+                        format!("{} / {} carpetas", matching_subs.len(), total_folders)
+                    } else if total_folders == 1 {
+                        "1 carpeta".to_string()
+                    } else {
+                        format!("{total_folders} carpetas")
+                    };
                     ui.painter().text(
                         egui::Pos2::new(hdr_r.max.x, hdr_r.center().y),
                         egui::Align2::RIGHT_CENTER,
-                        "sin escribir Users\\...",
-                        FontId::proportional(10.0),
+                        count_text,
+                        FontId::proportional(10.2),
                         TEXT_MUTED,
                     );
                     if hdr_resp.clicked() {
@@ -183,11 +211,12 @@ pub fn render_commands_panel(
                     if state.show_quick_jump {
                         ui.add_space(6.0);
 
-                        // 4 botones directos de carpetas del usuario
+                        // 4 accesos directos de carpetas del usuario
                         ui.horizontal(|ui| {
-                            let btn_w = ((ui.available_width() - 18.0) / 4.0).max(66.0);
+                            let btn_w = ((ui.available_width() - 18.0) / 4.0).max(68.0);
                             for preset in BaseFolderPreset::ALL {
-                                let active = state.base_preset == preset;
+                                let preset_path = preset.resolve_path();
+                                let active = paths_equal_ci(active_cwd, &preset_path);
                                 let (r, resp) =
                                     ui.allocate_exact_size(Vec2::new(btn_w, 24.0), Sense::click());
                                 let fill = if active {
@@ -215,42 +244,45 @@ pub fn render_commands_panel(
                                     if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
                                 );
                                 if resp.clicked() {
-                                    state.base_preset = preset;
-                                    let chosen = state.current_base_path();
-                                    let cmd =
-                                        build_cd_command(&chosen, &state.subpath_input, cd_uses_cmd);
-                                    action = Some(CommandsPanelAction::RunCommand(cmd));
+                                    let cmd = build_cd_command(&preset_path, "", cd_uses_cmd);
+                                    state.subpath_input.clear();
+                                    action = Some(CommandsPanelAction::NavigateTo {
+                                        command: cmd,
+                                        target_dir: preset_path.clone(),
+                                    });
                                 }
                                 resp.on_hover_text(format!(
                                     "Ir directo a {} ({})",
                                     preset.label_es(),
-                                    preset.resolve_path().display()
+                                    preset_path.display()
                                 ));
                             }
                         });
 
                         ui.add_space(6.0);
 
-                        // Campo rápido de subcarpeta (se antepone automáticamente el directorio base)
+                        // Buscador de subcarpeta + botones "Ir" y "↑ Subir"
                         let mut trigger_go = false;
                         ui.horizontal(|ui| {
+                            let has_parent = active_cwd.parent().is_some();
                             egui::Frame::NONE
                                 .fill(BG_TERMINAL)
                                 .corner_radius(CornerRadius::same(5))
                                 .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                                 .inner_margin(egui::Margin::symmetric(7, 4))
                                 .show(ui, |ui| {
+                                    let input_w = (ui.available_width() - 96.0).max(120.0);
                                     let edit = ui.add(
                                         egui::TextEdit::singleline(&mut state.subpath_input)
                                             .hint_text(
                                                 egui::RichText::new(
-                                                    "Subcarpeta (ej: mi-proyecto)…",
+                                                    "Filtrar o escribir subcarpeta…",
                                                 )
                                                 .size(11.0)
                                                 .color(TEXT_MUTED),
                                             )
                                             .frame(false)
-                                            .desired_width((ui.available_width() - 62.0).max(120.0)),
+                                            .desired_width(input_w),
                                     );
                                     if edit.lost_focus()
                                         && ui.input(|i| i.key_pressed(Key::Enter))
@@ -274,73 +306,147 @@ pub fn render_commands_panel(
                                 trigger_go = true;
                             }
                             go_resp.on_hover_text(
-                                "Ejecuta cd con el directorio base completo automáticamente",
+                                "Entrar a la subcarpeta escrita (sin escribir la ruta base)",
                             );
+
+                            let up_resp = ui.add_enabled(
+                                has_parent,
+                                egui::Button::new(
+                                    egui::RichText::new(".. Subir")
+                                        .size(10.6)
+                                        .color(if has_parent {
+                                            TEXT_PRIMARY
+                                        } else {
+                                            TEXT_MUTED
+                                        }),
+                                )
+                                .fill(BG_HOVER)
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .corner_radius(CornerRadius::same(5)),
+                            );
+                            if up_resp.clicked() {
+                                if let Some(parent) = active_cwd.parent() {
+                                    let parent_buf = parent.to_path_buf();
+                                    let cmd = build_cd_command(&parent_buf, "", cd_uses_cmd);
+                                    state.subpath_input.clear();
+                                    action = Some(CommandsPanelAction::NavigateTo {
+                                        command: cmd,
+                                        target_dir: parent_buf,
+                                    });
+                                }
+                            }
+                            up_resp.on_hover_text("Subir a la carpeta padre (cd ..)");
                         });
 
-                        if trigger_go {
-                            let cmd =
-                                build_cd_command(&base_path, &state.subpath_input, cd_uses_cmd);
-                            action = Some(CommandsPanelAction::RunCommand(cmd));
-                        }
-
-                        // Chips clicables de subcarpetas reales dentro de la base seleccionada
-                        let sub_filter = state.subpath_input.trim().to_lowercase();
-                        let matching_subs: Vec<&String> = state
-                            .cached_subfolders
-                            .iter()
-                            .filter(|name| {
-                                sub_filter.is_empty()
-                                    || name.to_lowercase().contains(&sub_filter)
-                            })
-                            .take(6)
-                            .collect();
-
-                        if !matching_subs.is_empty() {
-                            ui.add_space(5.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                                for folder_name in matching_subs {
-                                    let chip_label = truncate_middle(folder_name, 20);
-                                    let chip_resp = ui.add(
-                                        egui::Button::new(
-                                            egui::RichText::new(chip_label)
-                                                .font(FontId::monospace(10.0))
-                                                .color(STATUS_WAITING),
-                                        )
-                                        .fill(Color32::from_rgb(16, 22, 30))
-                                        .stroke(Stroke::new(
-                                            1.0_f32,
-                                            Color32::from_rgb(30, 46, 66),
-                                        ))
-                                        .corner_radius(CornerRadius::same(4)),
-                                    );
-                                    if chip_resp.clicked() {
-                                        let cmd =
-                                            build_cd_command(&base_path, folder_name, cd_uses_cmd);
-                                        action = Some(CommandsPanelAction::RunCommand(cmd));
-                                    }
-                                    chip_resp.on_hover_text(format!(
-                                        "Entrar a {}",
-                                        base_path.join(folder_name).display()
-                                    ));
-                                }
+                        if trigger_go && !state.subpath_input.trim().is_empty() {
+                            // Si el usuario escribió un filtro parcial que coincide exactamente con 1 carpeta, entrar a esa
+                            let target_sub = if matching_subs.len() == 1
+                                && !state.subpath_input.contains(['\\', '/', ':'])
+                            {
+                                matching_subs[0].as_str()
+                            } else {
+                                state.subpath_input.as_str()
+                            };
+                            let target_dir = resolve_target_dir(active_cwd, target_sub);
+                            let cmd = build_cd_command(active_cwd, target_sub, cd_uses_cmd);
+                            state.subpath_input.clear();
+                            action = Some(CommandsPanelAction::NavigateTo {
+                                command: cmd,
+                                target_dir,
                             });
                         }
 
-                        ui.add_space(5.0);
+                        ui.add_space(6.0);
 
-                        // Pie de la tarjeta: muestra la base real + opción de fijarla al abrir Waston
+                        // Listado completo y desplazable (scroll) con todas las subcarpetas de la ubicación actual
+                        egui::Frame::NONE
+                            .fill(BG_TERMINAL)
+                            .corner_radius(CornerRadius::same(6))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(24, 26, 34)))
+                            .inner_margin(egui::Margin::symmetric(7, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let scroll_h = if matching_subs.is_empty() { 34.0 } else { 150.0 };
+                                egui::ScrollArea::vertical()
+                                    .id_salt("quick_jump_folders_scroll")
+                                    .max_height(scroll_h)
+                                    .min_scrolled_height(scroll_h.min(110.0))
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        if matching_subs.is_empty() {
+                                            ui.vertical_centered(|ui| {
+                                                ui.add_space(6.0);
+                                                let msg = if total_folders == 0 {
+                                                    "No hay subcarpetas en esta ubicación"
+                                                } else {
+                                                    "Ninguna carpeta coincide con el filtro"
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(msg)
+                                                        .size(10.8)
+                                                        .color(TEXT_MUTED),
+                                                );
+                                            });
+                                        } else {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                                                for folder_name in &matching_subs {
+                                                    let chip_label =
+                                                        truncate_middle(folder_name, 26);
+                                                    let chip_resp = ui.add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(chip_label)
+                                                                .font(FontId::monospace(10.2))
+                                                                .color(STATUS_WAITING),
+                                                        )
+                                                        .fill(Color32::from_rgb(16, 22, 30))
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            Color32::from_rgb(30, 46, 66),
+                                                        ))
+                                                        .corner_radius(CornerRadius::same(4)),
+                                                    );
+                                                    if chip_resp.clicked() {
+                                                        let target_dir =
+                                                            active_cwd.join(folder_name);
+                                                        let cmd = build_cd_command(
+                                                            active_cwd,
+                                                            folder_name,
+                                                            cd_uses_cmd,
+                                                        );
+                                                        state.subpath_input.clear();
+                                                        action = Some(
+                                                            CommandsPanelAction::NavigateTo {
+                                                                command: cmd,
+                                                                target_dir,
+                                                            },
+                                                        );
+                                                    }
+                                                    chip_resp.on_hover_text(format!(
+                                                        "Entrar a {}",
+                                                        active_cwd.join(folder_name).display()
+                                                    ));
+                                                }
+                                            });
+                                        }
+                                    });
+                            });
+
+                        ui.add_space(6.0);
+
+                        // Pie de la tarjeta: ruta real actual de la terminal + opción de fijar inicio
                         ui.horizontal(|ui| {
-                            let base_display =
-                                truncate_middle(&base_path.to_string_lossy(), 33);
-                            ui.label(
-                                egui::RichText::new(format!("Base: {base_display}"))
+                            let cwd_display =
+                                truncate_middle(&active_cwd.to_string_lossy(), 36);
+                            let cwd_lbl = ui.label(
+                                egui::RichText::new(format!("Actual: {cwd_display}"))
                                     .font(FontId::monospace(9.6))
                                     .color(TEXT_MUTED),
                             );
+                            cwd_lbl.on_hover_text(active_cwd.to_string_lossy().to_string());
 
-                            let is_pinned = pinned_default_cwd == Some(base_path.as_path());
+                            let is_pinned = pinned_default_cwd
+                                .is_some_and(|p| paths_equal_ci(p, active_cwd));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -367,14 +473,14 @@ pub fn render_commands_panel(
                                             action = Some(CommandsPanelAction::SetDefaultCwd(None));
                                         } else {
                                             action = Some(CommandsPanelAction::SetDefaultCwd(
-                                                Some(base_path.clone()),
+                                                Some(active_cwd.to_path_buf()),
                                             ));
                                         }
                                     }
                                     pin_resp.on_hover_text(if is_pinned {
                                         "Quitar carpeta inicial fija al abrir nuevas pestañas"
                                     } else {
-                                        "Abrir automáticamente futuras pestañas en esta carpeta base"
+                                        "Abrir automáticamente futuras pestañas en esta carpeta"
                                     });
                                 },
                             );
@@ -810,6 +916,15 @@ fn draw_shell_badge(ui: &mut egui::Ui, label: &str, bg: Color32, fg: Color32) {
                     .color(fg),
             );
         });
+}
+
+fn paths_equal_ci(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let sa = a.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    let sb = b.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    sa == sb
 }
 
 fn truncate_middle(text: &str, max_chars: usize) -> String {

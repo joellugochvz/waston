@@ -616,6 +616,21 @@ impl SessionManager {
                 }
             }
 
+            // Detectar cambios de carpeta en tiempo real desde el prompt (PowerShell, CMD o bash)
+            for line in recent_lines.iter().rev().take(3) {
+                if let Some(detected_cwd) = crate::detector::extract_cwd_from_prompt(line) {
+                    if detected_cwd != sess.cwd && detected_cwd.is_dir() {
+                        let old_project = sess.project_name.clone();
+                        sess.cwd = detected_cwd;
+                        sess.project_name = detect_project_name(&sess.cwd);
+                        if sess.agent_kind == AgentKind::Shell && sess.title == old_project {
+                            sess.title = sess.project_name.clone();
+                        }
+                    }
+                    break;
+                }
+            }
+
             let last_line = recent_lines.last().map(String::as_str).unwrap_or("");
             let at_idle_prompt = is_idle_shell_prompt(last_line);
             if !has_child && at_idle_prompt {

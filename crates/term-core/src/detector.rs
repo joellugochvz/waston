@@ -149,6 +149,79 @@ pub fn is_idle_shell_prompt(line: &str) -> bool {
     t.contains('@') && (t.ends_with('$') || t.ends_with('#'))
 }
 
+/// Extrae la ruta de trabajo actual desde una línea de prompt de PowerShell, CMD o bash/zsh.
+pub fn extract_cwd_from_prompt(line: &str) -> Option<std::path::PathBuf> {
+    let t = line.trim();
+    if t.is_empty() {
+        return None;
+    }
+
+    // PowerShell: "PS D:\Users\JOEL LUGO\Documents>" o "PS /home/user>"
+    if let Some(rest) = t.strip_prefix("PS ") {
+        if let Some(gt) = rest.find('>') {
+            let candidate = rest[..gt].trim();
+            if is_plausible_path(candidate) {
+                return Some(expand_tilde_path(candidate));
+            }
+        }
+    }
+
+    // CMD: "D:\Users\JOEL LUGO\Documents>" o "C:\>"
+    if t.len() >= 3 {
+        let bytes = t.as_bytes();
+        if bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+            if let Some(gt) = t.find('>') {
+                let candidate = t[..gt].trim();
+                if is_plausible_path(candidate) {
+                    return Some(std::path::PathBuf::from(candidate));
+                }
+            }
+        }
+    }
+
+    // Unix bash/zsh: "user@host:~/waston$" o "user@host:/tmp#"
+    if let Some(at_idx) = t.find('@') {
+        let after_at = &t[at_idx + 1..];
+        if let Some(colon_idx) = after_at.find(':') {
+            let after_colon = &after_at[colon_idx + 1..];
+            if let Some(delim) = after_colon.find(['$', '#']) {
+                let candidate = after_colon[..delim].trim();
+                if candidate.starts_with('~') || candidate.starts_with('/') {
+                    return Some(expand_tilde_path(candidate));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn is_plausible_path(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let win_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    let unc = s.starts_with("\\\\");
+    let unix = s.starts_with('/') || s == "~" || s.starts_with("~/");
+    win_drive || unc || unix
+}
+
+fn expand_tilde_path(s: &str) -> std::path::PathBuf {
+    if s == "~" {
+        return dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from(s));
+    }
+    if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    std::path::PathBuf::from(s)
+}
+
 /// Evalúa el estado de una sesión combinando actividad PTY, procesos hijos,
 /// comandos silenciosos en curso (como `irm ... | iex`), título OSC y heurística de prompts.
 pub fn infer_session_status(

@@ -7,8 +7,8 @@ pub mod pty;
 pub mod session;
 
 pub use commands::{
-    build_cd_command, filter_quick_commands, list_subfolders, BaseFolderPreset, CommandCategory,
-    CommandShell, CommandShellFilter, QuickCommand, QUICK_COMMANDS,
+    build_cd_command, filter_quick_commands, list_subfolders, resolve_target_dir, BaseFolderPreset,
+    CommandCategory, CommandShell, CommandShellFilter, QuickCommand, QUICK_COMMANDS,
 };
 pub use config::WastonConfig;
 pub use detector::{AgentKind, SessionStatus};
@@ -60,6 +60,19 @@ mod tests {
         assert!(is_idle_shell_prompt("PS C:\\Users\\JOEL LUGO>"));
         assert!(is_idle_shell_prompt("C:\\Users\\JOEL LUGO>"));
         assert!(!is_idle_shell_prompt("PS C:\\Users\\JOEL> irm https://antigravity.google/cli/install.ps1 | iex"));
+
+        assert_eq!(
+            crate::detector::extract_cwd_from_prompt("PS D:\\Users\\JOEL LUGO\\Documents>"),
+            Some(std::path::PathBuf::from("D:\\Users\\JOEL LUGO\\Documents"))
+        );
+        assert_eq!(
+            crate::detector::extract_cwd_from_prompt("D:\\Users\\JOEL LUGO\\Documents\\Audacity> dir"),
+            Some(std::path::PathBuf::from("D:\\Users\\JOEL LUGO\\Documents\\Audacity"))
+        );
+        assert_eq!(
+            crate::detector::extract_cwd_from_prompt("antigravity@devbox:/tmp$ ls"),
+            Some(std::path::PathBuf::from("/tmp"))
+        );
 
         // Redibujado pasivo de ConPTY sin comando enviado ni subproceso NO debe disparar Working
         let (st_passive, _) = infer_session_status(

@@ -107,15 +107,16 @@ impl WastonApp {
 
     fn toggle_commands_panel(&mut self) {
         let sync_shell = |sessions: &SessionManager, state: &mut CommandsPanelState| {
-            let is_cmd = sessions
+            let (is_cmd, cwd) = sessions
                 .active_session()
-                .is_some_and(|s| s.shell_kind.is_cmd());
+                .map(|s| (s.shell_kind.is_cmd(), s.cwd.clone()))
+                .unwrap_or_else(|| (false, term_core::BaseFolderPreset::Home.resolve_path()));
             state.shell_filter = if is_cmd {
                 term_core::CommandShellFilter::Cmd
             } else {
                 term_core::CommandShellFilter::PowerShell
             };
-            state.refresh_subfolders();
+            state.force_refresh_subfolders(&cwd);
         };
 
         if self.usage_open {
@@ -431,14 +432,21 @@ impl eframe::App for WastonApp {
 
             // Panel lateral derecho: librería de comandos rápidos PowerShell y CMD
             if self.commands_open {
-                let active_is_cmd = self
+                let (active_is_cmd, active_cwd) = self
                     .sessions
                     .active_session()
-                    .is_some_and(|s| s.shell_kind.is_cmd());
+                    .map(|s| (s.shell_kind.is_cmd(), s.cwd.clone()))
+                    .unwrap_or_else(|| {
+                        (
+                            self.config.default_shell.is_cmd(),
+                            term_core::BaseFolderPreset::Home.resolve_path(),
+                        )
+                    });
                 if let Some(act) = render_commands_panel(
                     ctx,
                     &mut self.commands_state,
                     active_is_cmd,
+                    &active_cwd,
                     self.config.default_cwd.as_deref(),
                 ) {
                     match act {
@@ -455,6 +463,30 @@ impl eframe::App for WastonApp {
                             if let Some(session) = self.sessions.active_session_mut() {
                                 let line = format!("{cmd}\r");
                                 session.write_input(line.as_bytes());
+                            }
+                            if let Some(fid) = ctx.memory(|m| m.focused()) {
+                                ctx.memory_mut(|m| m.surrender_focus(fid));
+                            }
+                        }
+                        CommandsPanelAction::NavigateTo {
+                            command,
+                            target_dir,
+                        } => {
+                            if let Some(session) = self.sessions.active_session_mut() {
+                                let line = format!("{command}\r");
+                                session.write_input(line.as_bytes());
+                                if target_dir.is_dir() {
+                                    let old_project = session.project_name.clone();
+                                    session.cwd = target_dir.clone();
+                                    session.project_name =
+                                        term_core::detect_project_name(&session.cwd);
+                                    if session.agent_kind == AgentKind::Shell
+                                        && session.title == old_project
+                                    {
+                                        session.title = session.project_name.clone();
+                                    }
+                                    self.commands_state.force_refresh_subfolders(&target_dir);
+                                }
                             }
                             if let Some(fid) = ctx.memory(|m| m.focused()) {
                                 ctx.memory_mut(|m| m.surrender_focus(fid));
