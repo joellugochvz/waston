@@ -537,13 +537,13 @@ pub fn render_commands_panel(
 
                         ui.add_space(6.0);
 
-                        // Pie de la tarjeta: ruta real actual de la terminal + opción de fijar inicio
+                        // Pie de la tarjeta: ruta real actual de la terminal + opción de fijar predeterminado
                         ui.horizontal(|ui| {
                             let cwd_display =
-                                truncate_middle(&active_cwd.to_string_lossy(), 36);
+                                truncate_middle(&active_cwd.to_string_lossy(), 24);
                             let cwd_lbl = ui.label(
                                 egui::RichText::new(format!("Actual: {cwd_display}"))
-                                    .font(FontId::monospace(9.6))
+                                    .font(FontId::monospace(9.5))
                                     .color(TEXT_MUTED),
                             );
                             cwd_lbl.on_hover_text(active_cwd.to_string_lossy().to_string());
@@ -554,9 +554,9 @@ pub fn render_commands_panel(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let pin_label = if is_pinned {
-                                        "Inicio fijado"
+                                        "Predeterminado"
                                     } else {
-                                        "Fijar inicio"
+                                        "Fijar como predeterminado"
                                     };
                                     let pin_resp = ui.add(
                                         egui::Button::new(
@@ -581,7 +581,7 @@ pub fn render_commands_panel(
                                         }
                                     }
                                     pin_resp.on_hover_text(if is_pinned {
-                                        "Quitar carpeta inicial fija al abrir nuevas pestañas"
+                                        "Quitar carpeta predeterminada al abrir nuevas pestañas"
                                     } else {
                                         "Abrir automáticamente futuras pestañas en esta carpeta"
                                     });
