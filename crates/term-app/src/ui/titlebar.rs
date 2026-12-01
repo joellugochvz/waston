@@ -275,11 +275,9 @@ pub fn render_titlebar(
                 ui.painter()
                     .rect_filled(cmd_rect, CornerRadius::same(6), BG_HOVER);
             }
-            ui.painter().text(
+            theme::draw_tools_icon(
+                ui.painter(),
                 cmd_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "?",
-                egui::FontId::proportional(14.5),
                 if commands_open && !usage_open {
                     ACCENT_BLUE
                 } else {
@@ -289,7 +287,9 @@ pub fn render_titlebar(
             if cmd_resp.clicked() {
                 action = Some(TitlebarAction::ToggleCommandsPanel);
             }
-            cmd_resp.on_hover_text("Librería de comandos rápidos PowerShell y CMD (Ctrl+Shift+K / F1)");
+            cmd_resp.on_hover_text(
+                "Herramientas: navegación de carpetas y comandos rápidos (Ctrl+Shift+K / F1)",
+            );
 
             let stats_rect = Rect::from_center_size(
                 Pos2::new(tools_rect.min.x + 54.0, tools_rect.center().y),

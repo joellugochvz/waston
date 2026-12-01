@@ -11,7 +11,6 @@ use term_core::{
 };
 
 pub enum CommandsPanelAction {
-    Close,
     /// Escribe el comando en la terminal SIN Enter para editarlo antes de correr.
     InsertCommand(String),
     /// Escribe el comando y pulsa Enter (solo comandos seguros).
@@ -107,48 +106,18 @@ pub fn render_commands_panel(
                 .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE)),
         )
         .show(ctx, |ui| {
-            // 1. Cabecera del panel
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new("Comandos rápidos")
-                            .size(15.0)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        egui::RichText::new("PowerShell y CMD · ejemplos y acceso rápido")
-                            .size(11.0)
-                            .color(TEXT_MUTED),
-                    );
-                });
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (esc_rect, esc_resp) =
-                        ui.allocate_exact_size(Vec2::new(36.0, 24.0), Sense::click());
-                    ui.painter().rect_filled(
-                        esc_rect,
-                        CornerRadius::same(6),
-                        if esc_resp.hovered() { BG_ACTIVE } else { BG_CARD },
-                    );
-                    ui.painter().rect_stroke(
-                        esc_rect,
-                        CornerRadius::same(6),
-                        Stroke::new(1.0_f32, BORDER_SUBTLE),
-                        egui::StrokeKind::Inside,
-                    );
-                    ui.painter().text(
-                        esc_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "esc",
-                        FontId::monospace(10.5),
-                        TEXT_SECONDARY,
-                    );
-                    if esc_resp.clicked() {
-                        action = Some(CommandsPanelAction::Close);
-                    }
-                });
-            });
+            // 1. Sección superior: Navegación de carpetas
+            ui.label(
+                egui::RichText::new("Navegación de carpetas")
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.label(
+                egui::RichText::new("Explora y cambia de directorio sin escribir Users\\…")
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+            );
 
             ui.add_space(8.0);
 
@@ -488,9 +457,26 @@ pub fn render_commands_panel(
                     }
                 });
 
+            ui.add_space(10.0);
+            ui.separator();
             ui.add_space(8.0);
 
-            // 3. Selector de consola: PowerShell | CMD | Todos
+            // 3. Sección inferior: Comandos rápidos
+            ui.label(
+                egui::RichText::new("Comandos rápidos")
+                    .size(14.5)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+            ui.label(
+                egui::RichText::new("PowerShell y CMD · ejemplos y acceso rápido")
+                    .size(11.0)
+                    .color(TEXT_MUTED),
+            );
+
+            ui.add_space(8.0);
+
+            // Selector de consola: PowerShell | CMD | Todos
             ui.horizontal(|ui| {
                 let pill_w = ((ui.available_width() - 12.0) / 3.0).max(70.0);
                 for shell_f in CommandShellFilter::ALL_FILTERS {

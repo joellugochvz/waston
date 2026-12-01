@@ -225,6 +225,32 @@ pub fn draw_chevron_icon(painter: &egui::Painter, center: Pos2, expanded: bool, 
     painter.line_segment([pts[1], pts[2]], Stroke::new(1.3_f32, color));
 }
 
+/// Dibuja un ícono vectorial nítido de herramienta (llave inglesa) para el panel de Herramientas.
+pub fn draw_tools_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    // Mango diagonal (abajo-izquierda → arriba-derecha)
+    let handle_start = Pos2::new(center.x - 4.4, center.y + 4.4);
+    let handle_end = Pos2::new(center.x + 0.6, center.y - 0.6);
+    painter.line_segment([handle_start, handle_end], Stroke::new(2.0_f32, color));
+    painter.circle_filled(handle_start, 1.1, color);
+
+    // Cabeza abierta en C orientada hacia arriba-derecha (-45°)
+    let head_center = Pos2::new(center.x + 2.4, center.y - 2.4);
+    let r = 3.0_f32;
+    let start_a = 0.05_f32; // justo debajo de la abertura superior-derecha
+    let end_a = std::f32::consts::TAU - 1.62_f32; // deja la boca abierta hacia -45°
+    let segs = 10usize;
+    let mut prev = Pos2::new(
+        head_center.x + start_a.cos() * r,
+        head_center.y + start_a.sin() * r,
+    );
+    for i in 1..=segs {
+        let a = start_a + (end_a - start_a) * (i as f32 / segs as f32);
+        let next = Pos2::new(head_center.x + a.cos() * r, head_center.y + a.sin() * r);
+        painter.line_segment([prev, next], Stroke::new(1.5_f32, color));
+        prev = next;
+    }
+}
+
 /// Dibuja un spinner vectorial animado (arco de ~250°) sin depender de fuentes Unicode.
 pub fn draw_spinner_arc(
     painter: &egui::Painter,

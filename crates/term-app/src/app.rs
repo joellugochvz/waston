@@ -450,7 +450,6 @@ impl eframe::App for WastonApp {
                     self.config.default_cwd.as_deref(),
                 ) {
                     match act {
-                        CommandsPanelAction::Close => self.commands_open = false,
                         CommandsPanelAction::InsertCommand(cmd) => {
                             if let Some(session) = self.sessions.active_session_mut() {
                                 session.write_input(cmd.as_bytes());
