@@ -506,13 +506,18 @@ impl eframe::App for WastonApp {
                     if let Some(active_id) = self.sessions.active_session_id() {
                         let view_state = self.view_states.entry(active_id).or_default();
                         if let Some(session) = self.sessions.active_session_mut() {
-                            self.last_viewport_grid = render_terminal_view(
+                            let grid = render_terminal_view(
                                 ui,
                                 session,
                                 view_state,
                                 self.config.font_size,
                                 true,
                             );
+                            let minimized =
+                                ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+                            if !minimized && grid.0 >= 24 && grid.1 >= 8 {
+                                self.last_viewport_grid = grid;
+                            }
                         }
                     } else {
                         ui.vertical_centered(|ui| {

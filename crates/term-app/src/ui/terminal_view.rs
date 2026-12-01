@@ -57,8 +57,15 @@ pub fn render_terminal_view(
         (w, h)
     });
 
-    let target_cols = ((inner.width() / cell_w).floor() as u16).clamp(24, 320);
-    let target_rows = ((inner.height() / cell_h).floor() as u16).clamp(6, 140);
+    let is_minimized = ui.ctx().input(|i| i.viewport().minimized.unwrap_or(false));
+    let screen_rect = ui.ctx().screen_rect();
+    let viewport_valid = should_allow_terminal_resize(
+        is_minimized,
+        screen_rect.width(),
+        screen_rect.height(),
+        available.width(),
+        available.height(),
+    );
 
     // Inicializar last_grid_size con el tamaño real del emulador para evitar un resize redundante en el frame 1
     if view_state.last_grid_size == (0, 0) {
@@ -67,21 +74,37 @@ pub fn render_terminal_view(
         }
     }
 
+    let (target_cols, target_rows) = if viewport_valid {
+        (
+            ((inner.width() / cell_w).floor() as u16).clamp(24, 320),
+            ((inner.height() / cell_h).floor() as u16).clamp(6, 140),
+        )
+    } else {
+        // Nunca redimensionar ConPTY cuando la ventana está minimizada o colapsada:
+        // evita que Windows borre el contenido visible o desalinee el cursor de PowerShell/bash.
+        view_state.pending_resize = None;
+        return if view_state.last_grid_size != (0, 0) {
+            view_state.last_grid_size
+        } else {
+            (120, 34)
+        };
+    };
+
     if view_state.last_grid_size != (target_cols, target_rows) {
         let now = std::time::Instant::now();
         match view_state.pending_resize {
             Some((size, since)) if size == (target_cols, target_rows) => {
-                if since.elapsed() >= std::time::Duration::from_millis(80) {
+                if since.elapsed() >= std::time::Duration::from_millis(140) {
                     session.resize(target_cols, target_rows);
                     view_state.last_grid_size = (target_cols, target_rows);
                     view_state.pending_resize = None;
                 } else {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(35));
                 }
             }
             _ => {
                 view_state.pending_resize = Some(((target_cols, target_rows), now));
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(85));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(145));
             }
         }
     } else {
@@ -146,11 +169,13 @@ pub fn render_terminal_view(
                 }
                 Event::Paste(text) => {
                     if !text.is_empty() {
+                        session.scroll_to_bottom();
                         session.write_input(text.as_bytes());
                     }
                 }
                 Event::Text(text) => {
                     if !text.is_empty() {
+                        session.scroll_to_bottom();
                         session.write_input(text.as_bytes());
                     }
                 }
@@ -186,6 +211,7 @@ pub fn render_terminal_view(
                         continue;
                     }
                     if let Some(seq) = encode_key_to_vt(key, modifiers) {
+                        session.scroll_to_bottom();
                         session.write_input(&seq);
                     }
                 }
@@ -500,5 +526,35 @@ fn encode_key_to_vt(key: Key, mods: egui::Modifiers) -> Option<Vec<u8>> {
         Key::Delete => Some(b"\x1b[3~".to_vec()),
         Key::Insert => Some(b"\x1b[2~".to_vec()),
         _ => None,
+    }
+}
+
+pub(crate) fn should_allow_terminal_resize(
+    is_minimized: bool,
+    screen_w: f32,
+    screen_h: f32,
+    avail_w: f32,
+    avail_h: f32,
+) -> bool {
+    !is_minimized
+        && screen_w >= 320.0
+        && screen_h >= 200.0
+        && avail_w >= 180.0
+        && avail_h >= 90.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_allow_terminal_resize;
+
+    #[test]
+    fn blocks_conpty_resize_when_minimized_or_collapsed() {
+        // Minimizada en Windows: nunca redimensionar
+        assert!(!should_allow_terminal_resize(true, 1360.0, 820.0, 1080.0, 760.0));
+        // Ventana colapsada a 0x0 durante transición de minimizado
+        assert!(!should_allow_terminal_resize(false, 0.0, 0.0, 0.0, 0.0));
+        assert!(!should_allow_terminal_resize(false, 160.0, 40.0, 120.0, 20.0));
+        // Ventana normal activa: sí permite resize
+        assert!(should_allow_terminal_resize(false, 1360.0, 820.0, 960.0, 760.0));
     }
 }
