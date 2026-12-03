@@ -10,7 +10,7 @@ pub use commands::{
     build_cd_command, filter_quick_commands, list_subfolders, resolve_target_dir, BaseFolderPreset,
     CommandCategory, CommandShell, CommandShellFilter, QuickCommand, QUICK_COMMANDS,
 };
-pub use config::WastonConfig;
+pub use config::{CustomCommand, CustomCommandShell, WastonConfig, CUSTOM_CATEGORY_PRESETS};
 pub use detector::{AgentKind, SessionStatus};
 pub use emulator::{RenderCell, RenderSnapshot, Rgb, TerminalEmulator, DEFAULT_BG, DEFAULT_FG};
 pub use pty::{

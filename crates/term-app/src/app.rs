@@ -451,6 +451,7 @@ impl eframe::App for WastonApp {
                     &active_cwd,
                     self.config.default_cwd.as_deref(),
                     &self.config.favorite_folders,
+                    &self.config.custom_commands,
                 ) {
                     match act {
                         CommandsPanelAction::InsertCommand(cmd) => {
@@ -496,6 +497,23 @@ impl eframe::App for WastonApp {
                         }
                         CommandsPanelAction::SetFavoriteFolder { slot, path } => {
                             self.config.set_favorite_folder(slot, path);
+                            self.config.save();
+                        }
+                        CommandsPanelAction::AddCustomCommand {
+                            command,
+                            purpose,
+                            category,
+                            shell,
+                        } => {
+                            if self
+                                .config
+                                .add_custom_command(command, purpose, category, shell)
+                            {
+                                self.config.save();
+                            }
+                        }
+                        CommandsPanelAction::DeleteCustomCommand(id) => {
+                            self.config.remove_custom_command(&id);
                             self.config.save();
                         }
                         CommandsPanelAction::SetDefaultCwd(path) => {

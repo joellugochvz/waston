@@ -1,6 +1,65 @@
+use crate::commands::CommandShellFilter;
 use crate::pty::ShellKind;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CustomCommandShell {
+    #[default]
+    Both,
+    PowerShell,
+    Cmd,
+}
+
+impl CustomCommandShell {
+    pub const ALL: [CustomCommandShell; 3] = [
+        CustomCommandShell::Both,
+        CustomCommandShell::PowerShell,
+        CustomCommandShell::Cmd,
+    ];
+
+    pub fn label_es(self) -> &'static str {
+        match self {
+            CustomCommandShell::Both => "PS + CMD",
+            CustomCommandShell::PowerShell => "PowerShell",
+            CustomCommandShell::Cmd => "CMD",
+        }
+    }
+
+    pub fn matches_filter(self, filter: CommandShellFilter) -> bool {
+        match filter {
+            CommandShellFilter::All => true,
+            CommandShellFilter::PowerShell => {
+                matches!(self, CustomCommandShell::PowerShell | CustomCommandShell::Both)
+            }
+            CommandShellFilter::Cmd => {
+                matches!(self, CustomCommandShell::Cmd | CustomCommandShell::Both)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomCommand {
+    pub id: String,
+    pub command: String,
+    pub purpose: String,
+    pub category: String,
+    #[serde(default)]
+    pub shell: CustomCommandShell,
+}
+
+pub const CUSTOM_CATEGORY_PRESETS: &[&str] = &[
+    "General",
+    "Proyectos",
+    "Git",
+    "Instalar",
+    "Carpetas",
+    "Archivos",
+    "Sistema",
+    "IA / Agentes",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WastonConfig {
@@ -13,6 +72,8 @@ pub struct WastonConfig {
     pub default_cwd: Option<PathBuf>,
     #[serde(default)]
     pub favorite_folders: [String; 4],
+    #[serde(default)]
+    pub custom_commands: Vec<CustomCommand>,
     pub extra_log_paths: Vec<PathBuf>,
 }
 
@@ -25,6 +86,7 @@ impl Default for WastonConfig {
             default_shell: ShellKind::PowerShell7,
             default_cwd: None,
             favorite_folders: Default::default(),
+            custom_commands: Vec::new(),
             extra_log_paths: Vec::new(),
         }
     }
@@ -46,6 +108,41 @@ impl WastonConfig {
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default();
         }
+    }
+
+    pub fn add_custom_command(
+        &mut self,
+        command: String,
+        purpose: String,
+        category: String,
+        shell: CustomCommandShell,
+    ) -> bool {
+        let cmd = command.trim().to_string();
+        if cmd.is_empty() {
+            return false;
+        }
+        let purpose = purpose.trim().to_string();
+        let cat = category.trim();
+        let category = if cat.is_empty() {
+            "General".to_string()
+        } else {
+            cat.to_string()
+        };
+        self.custom_commands.insert(
+            0,
+            CustomCommand {
+                id: Uuid::new_v4().to_string(),
+                command: cmd,
+                purpose,
+                category,
+                shell,
+            },
+        );
+        true
+    }
+
+    pub fn remove_custom_command(&mut self, id: &str) {
+        self.custom_commands.retain(|c| c.id != id);
     }
 
     pub fn config_path() -> PathBuf {
@@ -97,9 +194,21 @@ mod tests {
         };
         cfg.set_favorite_folder(0, Some(PathBuf::from("D:\\Proyectos\\waston")));
         cfg.set_favorite_folder(2, Some(PathBuf::from("D:\\Musica")));
+        assert!(cfg.add_custom_command(
+            "npm run dev".to_string(),
+            "Iniciar servidor local de desarrollo".to_string(),
+            "Proyectos".to_string(),
+            CustomCommandShell::Both,
+        ));
+        assert!(!cfg.add_custom_command(
+            "   ".to_string(),
+            "vacío".to_string(),
+            "".to_string(),
+            CustomCommandShell::Cmd,
+        ));
 
         let serialized = toml::to_string_pretty(&cfg).unwrap();
-        let parsed: WastonConfig = toml::from_str(&serialized).unwrap();
+        let mut parsed: WastonConfig = toml::from_str(&serialized).unwrap();
         assert!((parsed.font_size - 15.0).abs() < f32::EPSILON);
         assert!(!parsed.notifications_enabled);
         assert_eq!(parsed.extra_log_paths.len(), 1);
@@ -109,5 +218,12 @@ mod tests {
         );
         assert_eq!(parsed.favorite_folder(1), None);
         assert_eq!(parsed.favorite_folder(2), Some(PathBuf::from("D:\\Musica")));
+        assert_eq!(parsed.custom_commands.len(), 1);
+        assert_eq!(parsed.custom_commands[0].command, "npm run dev");
+        assert_eq!(parsed.custom_commands[0].category, "Proyectos");
+
+        let id = parsed.custom_commands[0].id.clone();
+        parsed.remove_custom_command(&id);
+        assert!(parsed.custom_commands.is_empty());
     }
 }
