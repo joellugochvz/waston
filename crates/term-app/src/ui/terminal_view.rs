@@ -111,11 +111,29 @@ pub fn render_terminal_view(
         view_state.pending_resize = None;
     }
 
-    let response = ui.interact(
-        available,
-        ui.id().with(("term_surface", session.id)),
-        Sense::click_and_drag(),
-    );
+    let term_id = ui.id().with(("term_surface", session.id));
+    let response = ui.interact(available, term_id, Sense::click_and_drag());
+
+    // Mantener el foco en la terminal (con lock de Tab y flechas) para que pulsar Tab
+    // para autocompletar en PowerShell/CMD/bash nunca salte el foco a otros cuadros de texto.
+    if accept_keyboard {
+        let clicked_terminal = response.clicked() || response.drag_started();
+        let no_widget_focused = ui.ctx().memory(|m| m.focused().is_none());
+        if clicked_terminal || no_widget_focused {
+            ui.ctx().memory_mut(|m| m.request_focus(term_id));
+        }
+        ui.ctx().memory_mut(|m| {
+            m.set_focus_lock_filter(
+                term_id,
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: false,
+                },
+            );
+        });
+    }
 
     // Selección con ratón
     let pos_to_cell = |pos: Pos2| -> (usize, usize) {
@@ -152,8 +170,11 @@ pub fn render_terminal_view(
         }
     }
 
-    // Entrada de teclado cuando no hay input de búsqueda ni overlay abierto
-    if accept_keyboard && !ui.ctx().wants_keyboard_input() {
+    // Entrada de teclado cuando ningún otro campo de texto (buscador/filtro) tiene el foco
+    let other_widget_focused = ui
+        .ctx()
+        .memory(|m| m.focused().is_some_and(|id| id != term_id));
+    if accept_keyboard && !other_widget_focused {
         let events = ui.input(|i| i.events.clone());
         for ev in events {
             match ev {
