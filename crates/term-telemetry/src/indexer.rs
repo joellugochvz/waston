@@ -20,6 +20,7 @@ pub enum TelemetryCommand {
         use_demo: Option<bool>,
     },
     ForceRescan,
+    UpdateWatchPaths(Vec<PathBuf>),
     Shutdown,
 }
 
@@ -93,7 +94,7 @@ fn run_engine(
     watch_roots.dedup();
 
     let (fs_tx, fs_rx) = unbounded::<()>();
-    let _watcher = setup_watcher(&watch_roots, fs_tx);
+    let mut _watcher = setup_watcher(&watch_roots, fs_tx.clone());
 
     // Escaneo inicial en segundo plano
     let initial_indexed = scan_all_roots(&mut store, &providers, &watch_roots).unwrap_or(0);
@@ -165,6 +166,28 @@ fn run_engine(
                 );
             }
             Ok(TelemetryCommand::ForceRescan) => {
+                last_scan = Instant::now();
+                let added = scan_all_roots(&mut store, &providers, &watch_roots).unwrap_or(0);
+                let _ = upd_tx.send(TelemetryUpdate::Indexed { new_events: added });
+                emit_dashboard(
+                    &store,
+                    &demo_store,
+                    current_range,
+                    current_agent.as_deref(),
+                    demo_override,
+                    &upd_tx,
+                    &on_update,
+                );
+            }
+            Ok(TelemetryCommand::UpdateWatchPaths(extra_paths)) => {
+                watch_roots = providers
+                    .iter()
+                    .flat_map(|p| p.default_watch_roots())
+                    .collect();
+                watch_roots.extend(extra_paths);
+                watch_roots.sort();
+                watch_roots.dedup();
+                _watcher = setup_watcher(&watch_roots, fs_tx.clone());
                 last_scan = Instant::now();
                 let added = scan_all_roots(&mut store, &providers, &watch_roots).unwrap_or(0);
                 let _ = upd_tx.send(TelemetryUpdate::Indexed { new_events: added });

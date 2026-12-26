@@ -149,4 +149,49 @@ mod tests {
         assert_eq!(format_duration_ms(23 * 60 * 1000), "23 min");
         assert_eq!(format_delta(Some(1542.0)), Some("+999%".to_string()));
     }
+
+    #[test]
+    fn parses_claude_code_and_codex_cli_logs() {
+        let dir = tempdir().unwrap();
+        let claude_dir = dir.path().join(".claude").join("projects").join("demo");
+        let codex_dir = dir.path().join(".codex").join("sessions");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::create_dir_all(&codex_dir).unwrap();
+
+        let ts = Utc::now().to_rfc3339();
+        let claude_file = claude_dir.join("sess-1.jsonl");
+        std::fs::write(
+            &claude_file,
+            format!(
+                r#"{{"sessionId":"cl-1","timestamp":"{ts}","message":{{"model":"claude-sonnet-4","usage":{{"input_tokens":12000,"cache_read_input_tokens":8000,"output_tokens":950}}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let codex_file = codex_dir.join("rollout-1.jsonl");
+        std::fs::write(
+            &codex_file,
+            format!(
+                r#"{{"session_id":"cx-1","timestamp":"{ts}","payload":{{"model":"gpt-5-codex","info":{{"last_token_usage":{{"input_tokens":15000,"cached_input_tokens":5000,"output_tokens":700}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let mut store = TelemetryStore::open_in_memory().unwrap();
+        let providers = default_providers();
+        let indexed = scan_all_roots(&mut store, &providers, &[dir.path().to_path_buf()]).unwrap();
+        assert_eq!(indexed, 2);
+
+        let claude_stats = store
+            .query_dashboard(TimeRange::Days7, Some("Claude Code"), Utc::now(), false, true)
+            .unwrap();
+        assert_eq!(claude_stats.input_kpi.total, 20_000);
+        assert_eq!(claude_stats.output_kpi.total, 950);
+
+        let codex_stats = store
+            .query_dashboard(TimeRange::Days7, Some("Codex CLI"), Utc::now(), false, true)
+            .unwrap();
+        assert_eq!(codex_stats.input_kpi.total, 15_000);
+        assert_eq!(codex_stats.output_kpi.total, 700);
+    }
 }

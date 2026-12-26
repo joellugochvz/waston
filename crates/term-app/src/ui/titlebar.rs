@@ -12,14 +12,17 @@ pub enum TitlebarAction {
     NewTab,
     ToggleCommandsPanel,
     ToggleUsageOverlay,
+    ToggleSettings,
     ToggleNotifications,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_titlebar(
     ctx: &egui::Context,
     sessions: &SessionManager,
     sidebar_visible: bool,
     usage_open: bool,
+    settings_open: bool,
     commands_open: bool,
     notifications_enabled: bool,
 ) -> Option<TitlebarAction> {
@@ -35,7 +38,7 @@ pub fn render_titlebar(
         .show(ctx, |ui| {
             let full_rect = ui.max_rect();
             let controls_width = 138.0; // min + max + close
-            let tools_width = 110.0; // commands + stats + bell
+            let tools_width = 144.0; // commands + stats + settings + bell
             let left_width = if sidebar_visible { 44.0 } else { 112.0 };
 
             let left_rect = Rect::from_min_size(full_rect.min, Vec2::new(left_width, full_rect.height()));
@@ -97,7 +100,8 @@ pub fn render_titlebar(
                 if cursor_x + 70.0 > max_tabs_x {
                     break;
                 }
-                let sid = tab.root.primary_session();
+                let sid = tab.active_pane;
+                let pane_count = tab.root.pane_count();
                 let (title, agent_kind, status, is_cmd) = sessions
                     .session(sid)
                     .map(|s| (s.title.clone(), s.agent_kind, s.status, s.shell_kind.is_cmd()))
@@ -114,7 +118,7 @@ pub fn render_titlebar(
                     Pos2::new(cursor_x, tabs_rect.min.y + 5.0),
                     Vec2::new((tab_w - 4.0).min(max_tabs_x - cursor_x), tabs_rect.height() - 10.0),
                 );
-                let is_active = idx == active_idx && !usage_open;
+                let is_active = idx == active_idx && !usage_open && !settings_open;
                 let resp = ui.interact(rect, ui.id().with(("tab", tab.id)), Sense::click());
 
                 let fill = if is_active {
@@ -165,11 +169,14 @@ pub fn render_titlebar(
                     Sense::click(),
                 );
 
-                let display_title = if is_cmd {
+                let mut display_title = if is_cmd {
                     format!("{title} · CMD")
                 } else {
                     title
                 };
+                if pane_count > 1 {
+                    display_title.push_str(&format!(" ({pane_count})"));
+                }
                 let text_max_x = close_rect.min.x - 4.0;
                 let max_chars = ((text_max_x - (rect.min.x + 28.0)) / 7.2).max(4.0) as usize;
                 let clipped_title = truncate_chars(&display_title, max_chars);
@@ -259,13 +266,13 @@ pub fn render_titlebar(
                 }
             }
 
-            // Herramientas derecha: Comandos rápidos + Uso de agentes + notificaciones
+            // Herramientas derecha: Comandos rápidos + Uso de agentes + Ajustes + notificaciones
             let cmd_rect = Rect::from_center_size(
                 Pos2::new(tools_rect.min.x + 20.0, tools_rect.center().y),
                 Vec2::new(30.0, 26.0),
             );
             let cmd_resp = ui.interact(cmd_rect, ui.id().with("commands_btn"), Sense::click());
-            if commands_open && !usage_open {
+            if commands_open && !usage_open && !settings_open {
                 ui.painter().rect_filled(
                     cmd_rect,
                     CornerRadius::same(6),
@@ -278,7 +285,7 @@ pub fn render_titlebar(
             theme::draw_tools_icon(
                 ui.painter(),
                 cmd_rect.center(),
-                if commands_open && !usage_open {
+                if commands_open && !usage_open && !settings_open {
                     ACCENT_BLUE
                 } else {
                     TEXT_SECONDARY
@@ -316,8 +323,38 @@ pub fn render_titlebar(
             }
             stats_resp.on_hover_text("Uso de agentes y tokens (Ctrl+Shift+U)");
 
-            let bell_rect = Rect::from_center_size(
+            let settings_rect = Rect::from_center_size(
                 Pos2::new(tools_rect.min.x + 88.0, tools_rect.center().y),
+                Vec2::new(30.0, 26.0),
+            );
+            let settings_resp =
+                ui.interact(settings_rect, ui.id().with("settings_btn"), Sense::click());
+            if settings_open {
+                ui.painter().rect_filled(
+                    settings_rect,
+                    CornerRadius::same(6),
+                    Color32::from_rgba_premultiplied(30, 58, 96, 220),
+                );
+            } else if settings_resp.hovered() {
+                ui.painter()
+                    .rect_filled(settings_rect, CornerRadius::same(6), BG_HOVER);
+            }
+            theme::draw_settings_icon(
+                ui.painter(),
+                settings_rect.center(),
+                if settings_open {
+                    ACCENT_BLUE
+                } else {
+                    TEXT_SECONDARY
+                },
+            );
+            if settings_resp.clicked() {
+                action = Some(TitlebarAction::ToggleSettings);
+            }
+            settings_resp.on_hover_text("Ajustes de Waston (Ctrl+,)");
+
+            let bell_rect = Rect::from_center_size(
+                Pos2::new(tools_rect.min.x + 122.0, tools_rect.center().y),
                 Vec2::new(28.0, 26.0),
             );
             let bell_resp = ui.interact(bell_rect, ui.id().with("bell_btn"), Sense::click());

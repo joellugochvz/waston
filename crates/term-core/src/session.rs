@@ -19,16 +19,101 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionId(pub Uuid);
 
-/// Preparado para soportar split panes en v2 sin refactorizar las pestañas.
+/// Árbol de paneles divididos dentro de una pestaña.
 #[derive(Debug, Clone)]
 pub enum PaneNode {
     Leaf(SessionId),
+    Split {
+        /// `true` = izquierda / derecha, `false` = arriba / abajo.
+        horizontal: bool,
+        ratio: f32,
+        first: Box<PaneNode>,
+        second: Box<PaneNode>,
+    },
 }
 
 impl PaneNode {
     pub fn primary_session(&self) -> SessionId {
         match self {
             PaneNode::Leaf(id) => *id,
+            PaneNode::Split { first, .. } => first.primary_session(),
+        }
+    }
+
+    pub fn collect_sessions(&self, out: &mut Vec<SessionId>) {
+        match self {
+            PaneNode::Leaf(id) => out.push(*id),
+            PaneNode::Split { first, second, .. } => {
+                first.collect_sessions(out);
+                second.collect_sessions(out);
+            }
+        }
+    }
+
+    pub fn contains(&self, target: SessionId) -> bool {
+        match self {
+            PaneNode::Leaf(id) => *id == target,
+            PaneNode::Split { first, second, .. } => {
+                first.contains(target) || second.contains(target)
+            }
+        }
+    }
+
+    pub fn pane_count(&self) -> usize {
+        match self {
+            PaneNode::Leaf(_) => 1,
+            PaneNode::Split { first, second, .. } => first.pane_count() + second.pane_count(),
+        }
+    }
+
+    pub fn split_leaf(&mut self, target: SessionId, new_id: SessionId, horizontal: bool) -> bool {
+        match self {
+            PaneNode::Leaf(id) if *id == target => {
+                let existing = *id;
+                *self = PaneNode::Split {
+                    horizontal,
+                    ratio: 0.5,
+                    first: Box::new(PaneNode::Leaf(existing)),
+                    second: Box::new(PaneNode::Leaf(new_id)),
+                };
+                true
+            }
+            PaneNode::Leaf(_) => false,
+            PaneNode::Split { first, second, .. } => {
+                first.split_leaf(target, new_id, horizontal)
+                    || second.split_leaf(target, new_id, horizontal)
+            }
+        }
+    }
+
+    pub fn remove_leaf(self, target: SessionId) -> Option<PaneNode> {
+        match self {
+            PaneNode::Leaf(id) => {
+                if id == target {
+                    None
+                } else {
+                    Some(PaneNode::Leaf(id))
+                }
+            }
+            PaneNode::Split {
+                horizontal,
+                ratio,
+                first,
+                second,
+            } => {
+                let left = first.remove_leaf(target);
+                let right = second.remove_leaf(target);
+                match (left, right) {
+                    (Some(l), Some(r)) => Some(PaneNode::Split {
+                        horizontal,
+                        ratio,
+                        first: Box::new(l),
+                        second: Box::new(r),
+                    }),
+                    (Some(only), None) | (None, Some(only)) => Some(only),
+                    (None, None) => None,
+                }
+            }
         }
     }
 }
@@ -37,6 +122,7 @@ impl PaneNode {
 pub struct TabItem {
     pub id: Uuid,
     pub root: PaneNode,
+    pub active_pane: SessionId,
 }
 
 #[derive(Debug, Clone)]
@@ -292,6 +378,22 @@ impl TerminalSession {
         }
     }
 
+    pub fn scroll_to_abs_line(&mut self, abs_line: i32) {
+        if let Some(rt) = &self.runtime {
+            if let Ok(mut emu) = rt.emulator.lock() {
+                emu.scroll_to_abs_line(abs_line);
+            }
+        }
+    }
+
+    pub fn search_text(&self, query: &str) -> Vec<crate::emulator::SearchMatch> {
+        self.runtime
+            .as_ref()
+            .and_then(|rt| rt.emulator.lock().ok())
+            .map(|emu| emu.search_text(query))
+            .unwrap_or_default()
+    }
+
     pub fn snapshot(&self) -> Option<RenderSnapshot> {
         let rt = self.runtime.as_ref()?;
         let emu = rt.emulator.lock().ok()?;
@@ -428,6 +530,7 @@ impl SessionManager {
         self.tabs.push(TabItem {
             id: Uuid::new_v4(),
             root: PaneNode::Leaf(id),
+            active_pane: id,
         });
         self.active_tab = self.tabs.len().saturating_sub(1);
         Ok(id)
@@ -447,10 +550,69 @@ impl SessionManager {
         }
     }
 
-    pub fn focus_session(&mut self, id: SessionId) {
-        if let Some(pos) = self.tabs.iter().position(|t| t.root.primary_session() == id) {
-            self.active_tab = pos;
+    pub fn active_tab_root(&self) -> Option<&PaneNode> {
+        self.tabs.get(self.active_tab).map(|t| &t.root)
+    }
+
+    pub fn set_active_tab_root(&mut self, root: PaneNode) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.root = root;
         }
+    }
+
+    pub fn active_tab_pane_count(&self) -> usize {
+        self.tabs
+            .get(self.active_tab)
+            .map(|t| t.root.pane_count())
+            .unwrap_or(0)
+    }
+
+    pub fn focus_session(&mut self, id: SessionId) {
+        if let Some(pos) = self.tabs.iter().position(|t| t.root.contains(id)) {
+            self.active_tab = pos;
+            self.tabs[pos].active_pane = id;
+        }
+    }
+
+    pub fn focus_pane(&mut self, id: SessionId) {
+        self.focus_session(id);
+    }
+
+    pub fn split_active_pane(
+        &mut self,
+        horizontal: bool,
+        cols: u16,
+        rows: u16,
+    ) -> Result<SessionId> {
+        let Some(target_id) = self.active_session_id() else {
+            return self.spawn_new_tab_with_size(None, None, None, AgentKind::Shell, cols, rows);
+        };
+        let (shell_kind, cwd) = self
+            .session(target_id)
+            .map(|s| (s.shell_kind, s.cwd.clone()))
+            .unwrap_or_else(|| {
+                (
+                    detect_default_shell().kind,
+                    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+                )
+            });
+        let shell = resolve_shell_option(shell_kind);
+        let session = TerminalSession::spawn(
+            shell,
+            cwd,
+            None,
+            AgentKind::Shell,
+            cols.max(24),
+            rows.max(8),
+            Arc::clone(&self.wake_ui),
+        )?;
+        let new_id = session.id;
+        self.sessions.push(session);
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.root.split_leaf(target_id, new_id, horizontal);
+            tab.active_pane = new_id;
+        }
+        Ok(new_id)
     }
 
     pub fn cycle_tab(&mut self, forward: bool) {
@@ -465,9 +627,7 @@ impl SessionManager {
     }
 
     pub fn active_session_id(&self) -> Option<SessionId> {
-        self.tabs
-            .get(self.active_tab)
-            .map(|t| t.root.primary_session())
+        self.tabs.get(self.active_tab).map(|t| t.active_pane)
     }
 
     pub fn active_session(&self) -> Option<&TerminalSession> {
@@ -484,16 +644,54 @@ impl SessionManager {
         self.sessions.iter().find(|s| s.id == id)
     }
 
-    pub fn archive_session(&mut self, id: SessionId) {
+    pub fn session_mut(&mut self, id: SessionId) -> Option<&mut TerminalSession> {
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn close_pane(&mut self, id: SessionId) {
         if let Some(sess) = self.sessions.iter_mut().find(|s| s.id == id) {
             sess.archive();
         }
-        if let Some(pos) = self.tabs.iter().position(|t| t.root.primary_session() == id) {
-            self.tabs.remove(pos);
-            if self.active_tab >= self.tabs.len() && !self.tabs.is_empty() {
-                self.active_tab = self.tabs.len() - 1;
+        if let Some(pos) = self.tabs.iter().position(|t| t.root.contains(id)) {
+            let root = self.tabs[pos].root.clone();
+            match root.remove_leaf(id) {
+                Some(new_root) => {
+                    let next_active = if self.tabs[pos].active_pane == id {
+                        new_root.primary_session()
+                    } else {
+                        self.tabs[pos].active_pane
+                    };
+                    self.tabs[pos].root = new_root;
+                    self.tabs[pos].active_pane = next_active;
+                }
+                None => {
+                    self.tabs.remove(pos);
+                    if self.active_tab >= self.tabs.len() && !self.tabs.is_empty() {
+                        self.active_tab = self.tabs.len() - 1;
+                    }
+                }
             }
         }
+    }
+
+    pub fn archive_session(&mut self, id: SessionId) {
+        self.close_pane(id);
+    }
+
+    pub fn export_saved_tabs(&self) -> Vec<crate::config::SavedTab> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| {
+                let sess = self.session(tab.active_pane)?;
+                if sess.archived {
+                    return None;
+                }
+                Some(crate::config::SavedTab {
+                    cwd: sess.cwd.clone(),
+                    shell_kind: sess.shell_kind,
+                })
+            })
+            .collect()
     }
 
     /// Reabre una sesión archivada en su misma carpeta y shell, eliminándola de archivadas.

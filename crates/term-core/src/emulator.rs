@@ -46,6 +46,13 @@ pub struct RenderSnapshot {
     pub recent_lines: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchMatch {
+    pub abs_line: i32,
+    pub col_start: usize,
+    pub col_end: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct TermEventsState {
     pub title: Option<String>,
@@ -141,6 +148,67 @@ impl TerminalEmulator {
     pub fn scroll_to_bottom(&mut self) {
         use alacritty_terminal::grid::Scroll;
         self.term.scroll_display(Scroll::Bottom);
+    }
+
+    pub fn scroll_to_abs_line(&mut self, abs_line: i32) {
+        use alacritty_terminal::grid::Scroll;
+        let grid = self.term.grid();
+        let display_offset = grid.display_offset() as i32;
+        let history_size = grid.history_size() as i32;
+        let visible_top = -display_offset;
+        let visible_bottom = self.rows as i32 - 1 - display_offset;
+        if abs_line >= visible_top && abs_line <= visible_bottom {
+            return;
+        }
+        let target_offset = ((self.rows as i32 / 3) - abs_line).clamp(0, history_size);
+        let delta = target_offset - display_offset;
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
+    }
+
+    pub fn search_text(&self, query: &str) -> Vec<SearchMatch> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let needle: Vec<char> = trimmed
+            .chars()
+            .map(|c| c.to_lowercase().next().unwrap_or(c))
+            .collect();
+        let nlen = needle.len();
+        if nlen == 0 || nlen > self.cols {
+            return Vec::new();
+        }
+
+        let grid = self.term.grid();
+        let history_size = grid.history_size() as i32;
+        let mut matches = Vec::new();
+        let mut row_chars: Vec<char> = Vec::with_capacity(self.cols);
+
+        for abs_line in -history_size..(self.rows as i32) {
+            row_chars.clear();
+            let line = Line(abs_line);
+            for col_idx in 0..self.cols {
+                let cell = &grid[Point::new(line, Column(col_idx))];
+                let ch = if cell.c == '\0' { ' ' } else { cell.c };
+                row_chars.push(ch.to_lowercase().next().unwrap_or(ch));
+            }
+            let mut c = 0;
+            while c + nlen <= self.cols {
+                if row_chars[c..c + nlen] == needle[..] {
+                    matches.push(SearchMatch {
+                        abs_line,
+                        col_start: c,
+                        col_end: c + nlen,
+                    });
+                    c += nlen;
+                } else {
+                    c += 1;
+                }
+            }
+        }
+        matches
     }
 
     pub fn events_snapshot(&self) -> (Option<String>, u64) {

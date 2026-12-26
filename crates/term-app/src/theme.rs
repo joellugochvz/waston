@@ -379,3 +379,25 @@ pub fn waston_app_icon() -> egui::IconData {
     }
 }
 
+/// Dibuja un ícono vectorial de engranaje (Ajustes) nítido sin glifos Unicode.
+pub fn draw_settings_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let outer_r = 6.0_f32;
+    let inner_r = 4.2_f32;
+    let teeth = 8;
+    for i in 0..teeth {
+        let angle = (i as f32) * std::f32::consts::TAU / (teeth as f32);
+        let p0 = Pos2::new(
+            center.x + angle.cos() * inner_r,
+            center.y + angle.sin() * inner_r,
+        );
+        let p1 = Pos2::new(
+            center.x + angle.cos() * outer_r,
+            center.y + angle.sin() * outer_r,
+        );
+        painter.line_segment([p0, p1], Stroke::new(1.8_f32, color));
+    }
+    painter.circle_stroke(center, inner_r, Stroke::new(1.3_f32, color));
+    painter.circle_stroke(center, 1.8_f32, Stroke::new(1.2_f32, color));
+}
+
+

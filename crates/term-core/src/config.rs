@@ -61,11 +61,24 @@ pub const CUSTOM_CATEGORY_PRESETS: &[&str] = &[
     "IA / Agentes",
 ];
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedTab {
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub shell_kind: ShellKind,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WastonConfig {
     pub font_size: f32,
     pub notifications_enabled: bool,
     pub sidebar_visible: bool,
+    #[serde(default = "default_true")]
+    pub restore_sessions_on_startup: bool,
     #[serde(default)]
     pub default_shell: ShellKind,
     #[serde(default)]
@@ -74,6 +87,8 @@ pub struct WastonConfig {
     pub favorite_folders: [String; 4],
     #[serde(default)]
     pub custom_commands: Vec<CustomCommand>,
+    #[serde(default)]
+    pub saved_tabs: Vec<SavedTab>,
     pub extra_log_paths: Vec<PathBuf>,
 }
 
@@ -83,10 +98,12 @@ impl Default for WastonConfig {
             font_size: 13.5,
             notifications_enabled: true,
             sidebar_visible: true,
+            restore_sessions_on_startup: true,
             default_shell: ShellKind::PowerShell7,
             default_cwd: None,
             favorite_folders: Default::default(),
             custom_commands: Vec::new(),
+            saved_tabs: Vec::new(),
             extra_log_paths: Vec::new(),
         }
     }
@@ -207,10 +224,19 @@ mod tests {
             CustomCommandShell::Cmd,
         ));
 
+        cfg.saved_tabs.push(SavedTab {
+            cwd: PathBuf::from("D:\\Proyectos\\waston"),
+            shell_kind: ShellKind::Cmd,
+        });
+        cfg.restore_sessions_on_startup = false;
+
         let serialized = toml::to_string_pretty(&cfg).unwrap();
         let mut parsed: WastonConfig = toml::from_str(&serialized).unwrap();
         assert!((parsed.font_size - 15.0).abs() < f32::EPSILON);
         assert!(!parsed.notifications_enabled);
+        assert!(!parsed.restore_sessions_on_startup);
+        assert_eq!(parsed.saved_tabs.len(), 1);
+        assert_eq!(parsed.saved_tabs[0].shell_kind, ShellKind::Cmd);
         assert_eq!(parsed.extra_log_paths.len(), 1);
         assert_eq!(
             parsed.favorite_folder(0),

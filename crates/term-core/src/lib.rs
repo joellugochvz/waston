@@ -10,9 +10,13 @@ pub use commands::{
     build_cd_command, filter_quick_commands, list_subfolders, resolve_target_dir, BaseFolderPreset,
     CommandCategory, CommandShell, CommandShellFilter, QuickCommand, QUICK_COMMANDS,
 };
-pub use config::{CustomCommand, CustomCommandShell, WastonConfig, CUSTOM_CATEGORY_PRESETS};
+pub use config::{
+    CustomCommand, CustomCommandShell, SavedTab, WastonConfig, CUSTOM_CATEGORY_PRESETS,
+};
 pub use detector::{AgentKind, SessionStatus};
-pub use emulator::{RenderCell, RenderSnapshot, Rgb, TerminalEmulator, DEFAULT_BG, DEFAULT_FG};
+pub use emulator::{
+    RenderCell, RenderSnapshot, Rgb, SearchMatch, TerminalEmulator, DEFAULT_BG, DEFAULT_FG,
+};
 pub use pty::{
     available_shells, detect_default_shell, detect_project_name, resolve_shell_option, ShellKind,
     ShellOption,
@@ -125,5 +129,41 @@ mod tests {
             None,
         );
         assert_eq!(st_done, SessionStatus::Done);
+    }
+
+    #[test]
+    fn emulator_search_finds_case_insensitive_matches_and_scrolls() {
+        let mut emu = TerminalEmulator::new(40, 6);
+        for i in 0..12 {
+            emu.feed_bytes(format!("linea {i} hola Waston test\r\n").as_bytes());
+        }
+        let matches = emu.search_text("waston");
+        assert_eq!(matches.len(), 12);
+        assert!(matches[0].abs_line < 0);
+        emu.scroll_to_abs_line(matches[0].abs_line);
+        assert!(emu.snapshot().display_offset > 0);
+        emu.scroll_to_bottom();
+        assert_eq!(emu.snapshot().display_offset, 0);
+    }
+
+    #[test]
+    fn pane_node_splits_and_collapses_cleanly() {
+        let s1 = SessionId(uuid::Uuid::new_v4());
+        let s2 = SessionId(uuid::Uuid::new_v4());
+        let s3 = SessionId(uuid::Uuid::new_v4());
+
+        let mut root = PaneNode::Leaf(s1);
+        assert_eq!(root.pane_count(), 1);
+        assert!(root.split_leaf(s1, s2, true));
+        assert_eq!(root.pane_count(), 2);
+        assert!(root.contains(s1) && root.contains(s2));
+
+        assert!(root.split_leaf(s2, s3, false));
+        assert_eq!(root.pane_count(), 3);
+
+        let collapsed = root.remove_leaf(s2).expect("deben quedar s1 y s3");
+        assert_eq!(collapsed.pane_count(), 2);
+        assert!(collapsed.contains(s1) && collapsed.contains(s3));
+        assert!(!collapsed.contains(s2));
     }
 }

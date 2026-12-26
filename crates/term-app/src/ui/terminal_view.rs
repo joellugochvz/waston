@@ -1,6 +1,16 @@
-use crate::theme::{ACCENT_BLUE, BG_ACTIVE, BG_CARD, BG_TERMINAL, BORDER_STRONG, TEXT_PRIMARY};
+use crate::theme::{
+    ACCENT_BLUE, BG_ACTIVE, BG_CARD, BG_CHROME, BG_TERMINAL, BORDER_STRONG, BORDER_SUBTLE,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
 use eframe::egui::{self, Color32, CornerRadius, Event, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
-use term_core::{Rgb, TerminalSession, DEFAULT_BG};
+use term_core::{Rgb, SearchMatch, SessionId, TerminalSession, DEFAULT_BG};
+
+pub enum TerminalViewAction {
+    FocusPane(SessionId),
+    SplitRight,
+    SplitDown,
+    ClosePane(SessionId),
+}
 
 #[derive(Default)]
 pub struct TerminalViewState {
@@ -8,6 +18,11 @@ pub struct TerminalViewState {
     pub selection_end: Option<(usize, usize)>,
     pub last_grid_size: (u16, u16),
     pub pending_resize: Option<((u16, u16), std::time::Instant)>,
+    pub search_open: bool,
+    pub search_query: String,
+    pub search_focus_requested: bool,
+    pub search_matches: Vec<SearchMatch>,
+    pub search_current: usize,
 }
 
 pub fn render_terminal_view(
@@ -16,7 +31,9 @@ pub fn render_terminal_view(
     view_state: &mut TerminalViewState,
     font_size: f32,
     accept_keyboard: bool,
-) -> (u16, u16) {
+    is_split_pane: bool,
+) -> ((u16, u16), Option<TerminalViewAction>) {
+    let mut action = None;
     let available = ui.available_rect_before_wrap();
     let pad_x = 12.0;
     let pad_y = 8.0;
@@ -83,11 +100,12 @@ pub fn render_terminal_view(
         // Nunca redimensionar ConPTY cuando la ventana está minimizada o colapsada:
         // evita que Windows borre el contenido visible o desalinee el cursor de PowerShell/bash.
         view_state.pending_resize = None;
-        return if view_state.last_grid_size != (0, 0) {
+        let fallback = if view_state.last_grid_size != (0, 0) {
             view_state.last_grid_size
         } else {
             (120, 34)
         };
+        return (fallback, None);
     };
 
     if view_state.last_grid_size != (target_cols, target_rows) {
@@ -114,12 +132,63 @@ pub fn render_terminal_view(
     let term_id = ui.id().with(("term_surface", session.id));
     let response = ui.interact(available, term_id, Sense::click_and_drag());
 
+    if !accept_keyboard
+        && (response.clicked() || response.drag_started() || response.secondary_clicked())
+    {
+        action = Some(TerminalViewAction::FocusPane(session.id));
+    }
+
+    // Menú contextual con clic derecho
+    let has_selection = matches!(
+        (view_state.selection_start, view_state.selection_end),
+        (Some(a), Some(b)) if a != b
+    );
+    response.context_menu(|ui| {
+        ui.set_min_width(205.0);
+        if ui
+            .add_enabled(has_selection, egui::Button::new("Copiar selección"))
+            .clicked()
+        {
+            if let (Some(a), Some(b)) = (view_state.selection_start, view_state.selection_end) {
+                let text = session.extract_selection(a, b);
+                if !text.is_empty() {
+                    ui.ctx().copy_text(text);
+                }
+            }
+            ui.close_menu();
+        }
+        if ui.button("Limpiar consola").clicked() {
+            let clear_cmd = if cfg!(windows) { "cls\r" } else { "clear\r" };
+            session.write_input(clear_cmd.as_bytes());
+            ui.close_menu();
+        }
+        if ui.button("Buscar en consola (Ctrl+F)").clicked() {
+            view_state.search_open = true;
+            view_state.search_focus_requested = true;
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("Dividir a la derecha (Ctrl+Shift+D)").clicked() {
+            action = Some(TerminalViewAction::SplitRight);
+            ui.close_menu();
+        }
+        if ui.button("Dividir abajo (Ctrl+Shift+E)").clicked() {
+            action = Some(TerminalViewAction::SplitDown);
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("Cerrar panel").clicked() {
+            action = Some(TerminalViewAction::ClosePane(session.id));
+            ui.close_menu();
+        }
+    });
+
     // Mantener el foco en la terminal (con lock de Tab y flechas) para que pulsar Tab
     // para autocompletar en PowerShell/CMD/bash nunca salte el foco a otros cuadros de texto.
     if accept_keyboard {
         let clicked_terminal = response.clicked() || response.drag_started();
         let no_widget_focused = ui.ctx().memory(|m| m.focused().is_none());
-        if clicked_terminal || no_widget_focused {
+        if clicked_terminal || (no_widget_focused && !view_state.search_open) {
             ui.ctx().memory_mut(|m| m.request_focus(term_id));
         }
         ui.ctx().memory_mut(|m| {
@@ -220,11 +289,16 @@ pub fn render_terminal_view(
                     }
                     // Evitar interceptar atajos globales de Waston
                     if modifiers.ctrl
-                        && matches!(key, Key::T | Key::W | Key::B | Key::Tab)
+                        && matches!(
+                            key,
+                            Key::T | Key::W | Key::B | Key::Tab | Key::F | Key::Comma
+                        )
                     {
                         continue;
                     }
-                    if modifiers.ctrl && modifiers.shift && matches!(key, Key::U | Key::V | Key::K)
+                    if modifiers.ctrl
+                        && modifiers.shift
+                        && matches!(key, Key::U | Key::V | Key::K | Key::D | Key::E)
                     {
                         continue;
                     }
@@ -243,7 +317,7 @@ pub fn render_terminal_view(
 
     // Renderizado del grid ANSI/TrueColor
     let Some(snap) = session.snapshot() else {
-        return (target_cols, target_rows);
+        return ((target_cols, target_rows), action);
     };
 
     let painter = ui.painter_at(available);
@@ -355,26 +429,227 @@ pub fn render_terminal_view(
         }
     }
 
+    // Resaltado de coincidencias de búsqueda (Ctrl+F)
+    if view_state.search_open {
+        view_state.search_matches = session.search_text(&view_state.search_query);
+        if view_state.search_matches.is_empty() {
+            view_state.search_current = 0;
+        } else if view_state.search_current >= view_state.search_matches.len() {
+            view_state.search_current = view_state.search_matches.len() - 1;
+        }
+        for (idx, m) in view_state.search_matches.iter().enumerate() {
+            let vis_row = m.abs_line + snap.display_offset as i32;
+            if vis_row >= 0 && (vis_row as usize) < snap.rows {
+                let y = inner.min.y + vis_row as f32 * cell_h;
+                let x = inner.min.x + m.col_start as f32 * cell_w;
+                let w = (m.col_end.saturating_sub(m.col_start)) as f32 * cell_w;
+                let is_curr = idx == view_state.search_current;
+                let fill = if is_curr {
+                    Color32::from_rgba_premultiplied(240, 165, 35, 165)
+                } else {
+                    Color32::from_rgba_premultiplied(180, 130, 30, 85)
+                };
+                let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, cell_h));
+                painter.rect_filled(rect, CornerRadius::same(2), fill);
+                if is_curr {
+                    painter.rect_stroke(
+                        rect,
+                        CornerRadius::same(2),
+                        Stroke::new(1.0_f32, Color32::from_rgb(255, 200, 75)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+    }
+
+    // Enlaces clicables con Ctrl+Hover / Ctrl+Clic
+    let ctrl_held = ui.input(|i| i.modifiers.ctrl);
+    if response.hovered() && ctrl_held {
+        if let Some(pos) = ui.ctx().pointer_hover_pos() {
+            let (h_row, h_col) = pos_to_cell(pos);
+            if h_row < snap.rows {
+                let row_offset = h_row * snap.cols;
+                let row_text: String = snap.cells[row_offset..row_offset + snap.cols]
+                    .iter()
+                    .map(|c| c.ch)
+                    .collect();
+                if let Some((url, start_c, end_c)) = extract_url_at_col(&row_text, h_col) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    let y = inner.min.y + h_row as f32 * cell_h + cell_h - 1.5;
+                    let x0 = inner.min.x + start_c as f32 * cell_w;
+                    let x1 = inner.min.x + end_c as f32 * cell_w;
+                    painter.line_segment(
+                        [Pos2::new(x0, y), Pos2::new(x1, y)],
+                        Stroke::new(1.3_f32, ACCENT_BLUE),
+                    );
+                    if response.clicked_by(egui::PointerButton::Primary) {
+                        open_url_in_browser(&url);
+                    }
+                }
+            }
+        }
+    }
+
     // Cursor de bloque nítido alineado exactamente a la celda activa
     if snap.cursor_visible {
         let cx = inner.min.x + snap.cursor_col as f32 * cell_w;
         let cy = inner.min.y + snap.cursor_row as f32 * cell_h;
         let cursor_rect = Rect::from_min_size(Pos2::new(cx, cy + 1.0), Vec2::new(cell_w.max(2.0), cell_h - 2.0));
-        painter.rect_filled(
-            cursor_rect,
-            CornerRadius::same(1),
-            Color32::from_rgba_premultiplied(215, 222, 240, 175),
+        let cursor_color = if accept_keyboard {
+            Color32::from_rgba_premultiplied(215, 222, 240, 175)
+        } else {
+            Color32::from_rgba_premultiplied(140, 146, 165, 95)
+        };
+        painter.rect_filled(cursor_rect, CornerRadius::same(1), cursor_color);
+    }
+
+    // Borde sutil para distinguir el panel activo cuando la pestaña está dividida
+    if is_split_pane {
+        let border_col = if accept_keyboard {
+            Color32::from_rgba_premultiplied(77, 166, 255, 160)
+        } else {
+            BORDER_SUBTLE
+        };
+        painter.rect_stroke(
+            available.shrink(0.5),
+            CornerRadius::ZERO,
+            Stroke::new(1.0_f32, border_col),
+            egui::StrokeKind::Inside,
         );
     }
 
-    // Botón flotante "Ir al final ↓" cuando el usuario hizo scroll hacia arriba (como la 2ª imagen)
+    // Barra flotante de búsqueda (Ctrl+F) en la esquina superior derecha del panel
+    if view_state.search_open {
+        let bar_w = 326.0_f32.min((available.width() - 20.0).max(180.0));
+        let bar_rect = Rect::from_min_size(
+            Pos2::new(available.max.x - bar_w - 10.0, available.min.y + 8.0),
+            Vec2::new(bar_w, 34.0),
+        );
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
+            egui::Frame::NONE
+                .fill(BG_CHROME)
+                .corner_radius(CornerRadius::same(8))
+                .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let input_w = (bar_w - 148.0).max(76.0);
+                        let edit_resp = ui.add_sized(
+                            Vec2::new(input_w, 22.0),
+                            egui::TextEdit::singleline(&mut view_state.search_query)
+                                .hint_text("Buscar en consola…")
+                                .font(FontId::proportional(11.8))
+                                .frame(false),
+                        );
+                        if view_state.search_focus_requested {
+                            edit_resp.request_focus();
+                            view_state.search_focus_requested = false;
+                        }
+                        if edit_resp.changed() {
+                            view_state.search_matches =
+                                session.search_text(&view_state.search_query);
+                            view_state.search_current =
+                                view_state.search_matches.len().saturating_sub(1);
+                            if let Some(m) = view_state.search_matches.get(view_state.search_current)
+                            {
+                                session.scroll_to_abs_line(m.abs_line);
+                            }
+                        }
+
+                        let count_str = if view_state.search_query.trim().is_empty() {
+                            String::new()
+                        } else if view_state.search_matches.is_empty() {
+                            "0/0".to_string()
+                        } else {
+                            format!(
+                                "{}/{}",
+                                view_state.search_current + 1,
+                                view_state.search_matches.len()
+                            )
+                        };
+                        ui.label(
+                            egui::RichText::new(count_str)
+                                .font(FontId::monospace(10.5))
+                                .color(TEXT_MUTED),
+                        );
+
+                        let step_prev = ui
+                            .add_sized(
+                                Vec2::new(28.0, 22.0),
+                                egui::Button::new(
+                                    egui::RichText::new("Ant").size(10.5).color(TEXT_SECONDARY),
+                                )
+                                .fill(BG_CARD)
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .corner_radius(CornerRadius::same(4)),
+                            )
+                            .clicked()
+                            || (edit_resp.has_focus()
+                                && ui.input(|i| i.modifiers.shift && i.key_pressed(Key::Enter)));
+
+                        let step_next = ui
+                            .add_sized(
+                                Vec2::new(28.0, 22.0),
+                                egui::Button::new(
+                                    egui::RichText::new("Sig").size(10.5).color(TEXT_SECONDARY),
+                                )
+                                .fill(BG_CARD)
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .corner_radius(CornerRadius::same(4)),
+                            )
+                            .clicked()
+                            || (edit_resp.has_focus()
+                                && ui.input(|i| !i.modifiers.shift && i.key_pressed(Key::Enter)));
+
+                        let total = view_state.search_matches.len();
+                        if total > 0 {
+                            if step_prev {
+                                view_state.search_current =
+                                    (view_state.search_current + total - 1) % total;
+                                let abs_line =
+                                    view_state.search_matches[view_state.search_current].abs_line;
+                                session.scroll_to_abs_line(abs_line);
+                            } else if step_next {
+                                view_state.search_current = (view_state.search_current + 1) % total;
+                                let abs_line =
+                                    view_state.search_matches[view_state.search_current].abs_line;
+                                session.scroll_to_abs_line(abs_line);
+                            }
+                        }
+
+                        if ui
+                            .add_sized(
+                                Vec2::new(22.0, 22.0),
+                                egui::Button::new(
+                                    egui::RichText::new("x").size(11.0).color(TEXT_SECONDARY),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE),
+                            )
+                            .clicked()
+                        {
+                            view_state.search_open = false;
+                            view_state.search_matches.clear();
+                            ui.ctx().memory_mut(|m| m.request_focus(term_id));
+                        }
+                    });
+                });
+        });
+    }
+
+    // Botón flotante "Ir al final" cuando el usuario hizo scroll hacia arriba
     if snap.display_offset > 0 {
         let pill_size = Vec2::new(124.0, 26.0);
         let pill_rect = Rect::from_center_size(
             Pos2::new(available.center().x, available.max.y - 24.0),
             pill_size,
         );
-        let pill_resp = ui.interact(pill_rect, ui.id().with("jump_bottom"), Sense::click());
+        let pill_resp = ui.interact(
+            pill_rect,
+            ui.id().with(("jump_bottom", session.id)),
+            Sense::click(),
+        );
         let fill = if pill_resp.hovered() { BG_ACTIVE } else { BG_CARD };
         painter.rect_filled(pill_rect, CornerRadius::same(13), fill);
         painter.rect_stroke(
@@ -411,7 +686,11 @@ pub fn render_terminal_view(
                     Pos2::new(available.max.x - pill_w - 14.0, available.max.y - 36.0),
                     Vec2::new(pill_w, 24.0),
                 );
-                let pill_resp = ui.interact(pill_rect, ui.id().with("busy_pill"), Sense::hover());
+                let pill_resp = ui.interact(
+                    pill_rect,
+                    ui.id().with(("busy_pill", session.id)),
+                    Sense::hover(),
+                );
                 painter.rect_filled(
                     pill_rect,
                     CornerRadius::same(12),
@@ -471,7 +750,7 @@ pub fn render_terminal_view(
         );
     }
 
-    (target_cols, target_rows)
+    ((target_cols, target_rows), action)
 }
 
 fn is_cell_selected(
@@ -564,9 +843,56 @@ pub(crate) fn should_allow_terminal_resize(
         && avail_h >= 90.0
 }
 
+pub(crate) fn extract_url_at_col(line: &str, col: usize) -> Option<(String, usize, usize)> {
+    let chars: Vec<char> = line.chars().collect();
+    if col >= chars.len() || chars[col].is_whitespace() {
+        return None;
+    }
+    let is_url_char = |c: char| !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>' | '`' | '[' | ']' | '{' | '}');
+    let mut start = col;
+    while start > 0 && is_url_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = col + 1;
+    while end < chars.len() && is_url_char(chars[end]) {
+        end += 1;
+    }
+    while end > start && matches!(chars[end - 1], '.' | ',' | ';' | ':' | ')' | '!' | '?') {
+        end -= 1;
+    }
+    let candidate: String = chars[start..end].iter().collect();
+    if let Some(scheme_pos) = candidate
+        .find("https://")
+        .or_else(|| candidate.find("http://"))
+    {
+        let scheme_chars = candidate[..scheme_pos].chars().count();
+        let url = candidate[scheme_pos..].to_string();
+        if url.len() > "http://a".len() {
+            return Some((url, start + scheme_chars, end));
+        }
+    }
+    None
+}
+
+fn open_url_in_browser(url: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::should_allow_terminal_resize;
+    use super::{extract_url_at_col, should_allow_terminal_resize};
 
     #[test]
     fn blocks_conpty_resize_when_minimized_or_collapsed() {
@@ -577,5 +903,14 @@ mod tests {
         assert!(!should_allow_terminal_resize(false, 160.0, 40.0, 120.0, 20.0));
         // Ventana normal activa: sí permite resize
         assert!(should_allow_terminal_resize(false, 1360.0, 820.0, 960.0, 760.0));
+    }
+
+    #[test]
+    fn extracts_clickable_url_at_hovered_column() {
+        let line = "Abre https://github.com/joellugochvz/waston/releases, gracias";
+        let found = extract_url_at_col(line, 12).expect("debe detectar URL");
+        assert_eq!(found.0, "https://github.com/joellugochvz/waston/releases");
+        assert_eq!(found.1, 5);
+        assert!(extract_url_at_col(line, 1).is_none());
     }
 }

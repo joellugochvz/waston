@@ -1,14 +1,20 @@
-use crate::theme::{apply_waston_theme, BG_ROOT, TEXT_MUTED, TEXT_PRIMARY};
-use crate::ui::commands_panel::{render_commands_panel, CommandsPanelAction, CommandsPanelState};
+use crate::theme::{
+    apply_waston_theme, ACCENT_BLUE, BG_ROOT, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+};
+use crate::ui::commands::{render_commands_panel, CommandsPanelAction, CommandsPanelState};
+use crate::ui::settings_overlay::{
+    render_settings_overlay, SettingsOverlayAction, SettingsOverlayState,
+};
 use crate::ui::sidebar::{render_sidebar, SidebarAction, SidebarState};
-use crate::ui::terminal_view::{render_terminal_view, TerminalViewState};
+use crate::ui::terminal_view::{render_terminal_view, TerminalViewAction, TerminalViewState};
 use crate::ui::titlebar::{render_titlebar, TitlebarAction};
 use crate::ui::usage_overlay::{render_usage_overlay, UsageOverlayAction};
-use eframe::egui::{self, Key, ResizeDirection, ViewportCommand};
+use eframe::egui::{self, Key, Pos2, Rect, ResizeDirection, Sense, Vec2, ViewportCommand};
 use std::collections::HashMap;
 use std::sync::Arc;
 use term_core::{
-    resolve_shell_option, AgentKind, SessionId, SessionManager, SessionStatus, WastonConfig,
+    resolve_shell_option, AgentKind, PaneNode, SessionId, SessionManager, SessionStatus,
+    WastonConfig,
 };
 use term_telemetry::{
     spawn_telemetry_engine, DashboardStats, TelemetryCommand, TelemetryHandle, TelemetryUpdate,
@@ -20,10 +26,12 @@ pub struct WastonApp {
     sessions: SessionManager,
     sidebar_state: SidebarState,
     commands_state: CommandsPanelState,
+    settings_state: SettingsOverlayState,
     view_states: HashMap<SessionId, TerminalViewState>,
     telemetry: TelemetryHandle,
     dashboard: Option<DashboardStats>,
     usage_open: bool,
+    settings_open: bool,
     commands_open: bool,
     usage_range: TimeRange,
     selected_agent: Option<String>,
@@ -51,21 +59,55 @@ impl WastonApp {
         let init_rows = 41;
 
         let mut sessions = SessionManager::new(Arc::clone(&wake_ui), config.notifications_enabled);
-        let initial_shell = resolve_shell_option(config.default_shell);
-        let initial_cwd = cli_cwd
-            .filter(|p| p.is_dir())
-            .or_else(|| config.default_cwd.clone().filter(|p| p.is_dir()));
-        let startup_error = sessions
-            .spawn_new_tab_with_size(
-                Some(initial_shell),
-                initial_cwd,
-                None,
-                AgentKind::Shell,
-                init_cols,
-                init_rows,
-            )
-            .err()
-            .map(|e| e.to_string());
+        let mut startup_error = None;
+
+        // Restaurar pestañas guardadas al iniciar si está activado y no se pasó --cwd explícito
+        let mut restored_any = false;
+        if cli_cwd.is_none() && config.restore_sessions_on_startup && !config.saved_tabs.is_empty()
+        {
+            for saved in config.saved_tabs.iter().take(12) {
+                let shell = resolve_shell_option(saved.shell_kind);
+                let cwd = if saved.cwd.is_dir() {
+                    Some(saved.cwd.clone())
+                } else {
+                    config.default_cwd.clone().filter(|p| p.is_dir())
+                };
+                if sessions
+                    .spawn_new_tab_with_size(
+                        Some(shell),
+                        cwd,
+                        None,
+                        AgentKind::Shell,
+                        init_cols,
+                        init_rows,
+                    )
+                    .is_ok()
+                {
+                    restored_any = true;
+                }
+            }
+            if restored_any {
+                sessions.set_active_tab(0);
+            }
+        }
+
+        if !restored_any {
+            let initial_shell = resolve_shell_option(config.default_shell);
+            let initial_cwd = cli_cwd
+                .filter(|p| p.is_dir())
+                .or_else(|| config.default_cwd.clone().filter(|p| p.is_dir()));
+            startup_error = sessions
+                .spawn_new_tab_with_size(
+                    Some(initial_shell),
+                    initial_cwd,
+                    None,
+                    AgentKind::Shell,
+                    init_cols,
+                    init_rows,
+                )
+                .err()
+                .map(|e| e.to_string());
+        }
 
         let tel_ctx = cc.egui_ctx.clone();
         let telemetry = spawn_telemetry_engine(
@@ -80,16 +122,25 @@ impl WastonApp {
             sessions,
             sidebar_state: SidebarState::default(),
             commands_state: CommandsPanelState::default(),
+            settings_state: SettingsOverlayState::default(),
             view_states: HashMap::new(),
             telemetry,
             dashboard: None,
             usage_open: false,
+            settings_open: false,
             commands_open: false,
             usage_range: TimeRange::Days30,
             selected_agent: None,
             use_demo_override: if force_demo { Some(true) } else { None },
             startup_error,
             last_viewport_grid: (init_cols, init_rows),
+        }
+    }
+
+    fn persist_open_tabs(&mut self) {
+        if self.config.restore_sessions_on_startup {
+            self.config.saved_tabs = self.sessions.export_saved_tabs();
+            self.config.save();
         }
     }
 
@@ -198,15 +249,34 @@ impl WastonApp {
         }
     }
 
+    fn split_current_pane(&mut self, horizontal: bool) {
+        let (cols, rows) = self.last_viewport_grid;
+        let split_cols = if horizontal { (cols / 2).max(24) } else { cols };
+        let split_rows = if horizontal { rows } else { (rows / 2).max(8) };
+        if let Err(err) = self
+            .sessions
+            .split_active_pane(horizontal, split_cols, split_rows)
+        {
+            self.startup_error = Some(err.to_string());
+        } else {
+            self.usage_open = false;
+            self.settings_open = false;
+        }
+    }
+
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
         let (
             esc,
             toggle_usage,
+            toggle_settings,
             toggle_commands,
             new_tab,
             close_tab,
             toggle_sidebar,
             focus_search,
+            find_in_term,
+            split_right,
+            split_down,
             next_tab,
             prev_tab,
             zoom_in,
@@ -217,11 +287,15 @@ impl WastonApp {
             (
                 i.key_pressed(Key::Escape),
                 ctrl && shift && i.key_pressed(Key::U),
+                ctrl && !shift && i.key_pressed(Key::Comma),
                 (ctrl && shift && i.key_pressed(Key::K)) || i.key_pressed(Key::F1),
                 ctrl && !shift && i.key_pressed(Key::T),
                 ctrl && !shift && i.key_pressed(Key::W),
                 ctrl && !shift && i.key_pressed(Key::B),
                 ctrl && !shift && i.key_pressed(Key::K),
+                ctrl && !shift && i.key_pressed(Key::F),
+                ctrl && shift && i.key_pressed(Key::D),
+                ctrl && shift && i.key_pressed(Key::E),
                 ctrl && !shift && i.key_pressed(Key::Tab),
                 ctrl && shift && i.key_pressed(Key::Tab),
                 ctrl && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)),
@@ -230,44 +304,86 @@ impl WastonApp {
         });
 
         if esc {
-            if self.usage_open {
-                self.usage_open = false;
-            } else if self.commands_open {
-                self.commands_open = false;
+            let closed_term_search = self
+                .sessions
+                .active_session_id()
+                .and_then(|id| self.view_states.get_mut(&id))
+                .is_some_and(|vs| {
+                    if vs.search_open {
+                        vs.search_open = false;
+                        vs.search_matches.clear();
+                        true
+                    } else {
+                        false
+                    }
+                });
+            if !closed_term_search {
+                if self.settings_open {
+                    self.settings_open = false;
+                } else if self.usage_open {
+                    self.usage_open = false;
+                } else if self.commands_open {
+                    self.commands_open = false;
+                }
             }
         }
         if toggle_usage {
             self.usage_open = !self.usage_open;
             if self.usage_open {
+                self.settings_open = false;
                 self.request_dashboard_query();
             }
         }
+        if toggle_settings {
+            self.settings_open = !self.settings_open;
+            if self.settings_open {
+                self.usage_open = false;
+            }
+        }
         if toggle_commands {
+            self.settings_open = false;
             self.toggle_commands_panel();
         }
         if new_tab {
             self.spawn_shell_tab();
+            self.persist_open_tabs();
         }
         if close_tab {
             if let Some(id) = self.sessions.active_session_id() {
-                self.sessions.archive_session(id);
+                self.sessions.close_pane(id);
                 self.view_states.remove(&id);
+                self.persist_open_tabs();
             }
         }
         if toggle_sidebar {
             self.config.sidebar_visible = !self.config.sidebar_visible;
             self.config.save();
         }
-        if focus_search && self.config.sidebar_visible && !self.usage_open {
+        if focus_search && self.config.sidebar_visible && !self.usage_open && !self.settings_open {
             self.sidebar_state.focus_search = true;
+        }
+        if find_in_term && !self.usage_open && !self.settings_open {
+            if let Some(active_id) = self.sessions.active_session_id() {
+                let vs = self.view_states.entry(active_id).or_default();
+                vs.search_open = true;
+                vs.search_focus_requested = true;
+            }
+        }
+        if split_right && !self.usage_open && !self.settings_open {
+            self.split_current_pane(true);
+        }
+        if split_down && !self.usage_open && !self.settings_open {
+            self.split_current_pane(false);
         }
         if next_tab {
             self.sessions.cycle_tab(true);
             self.usage_open = false;
+            self.settings_open = false;
         }
         if prev_tab {
             self.sessions.cycle_tab(false);
             self.usage_open = false;
+            self.settings_open = false;
         }
         if zoom_in {
             self.config.font_size = (self.config.font_size + 1.0).clamp(10.0, 24.0);
@@ -295,6 +411,7 @@ impl WastonApp {
 
 impl Drop for WastonApp {
     fn drop(&mut self) {
+        self.persist_open_tabs();
         let _ = self.telemetry.tx.send(TelemetryCommand::Shutdown);
     }
 }
@@ -315,6 +432,7 @@ impl eframe::App for WastonApp {
             &self.sessions,
             self.config.sidebar_visible,
             self.usage_open,
+            self.settings_open,
             self.commands_open,
             self.config.notifications_enabled,
         ) {
@@ -326,17 +444,32 @@ impl eframe::App for WastonApp {
                 TitlebarAction::SelectTab(idx) => {
                     self.sessions.set_active_tab(idx);
                     self.usage_open = false;
+                    self.settings_open = false;
                 }
                 TitlebarAction::CloseTab(id) => {
-                    self.sessions.archive_session(id);
+                    self.sessions.close_pane(id);
                     self.view_states.remove(&id);
+                    self.persist_open_tabs();
                 }
-                TitlebarAction::NewTab => self.spawn_shell_tab(),
-                TitlebarAction::ToggleCommandsPanel => self.toggle_commands_panel(),
+                TitlebarAction::NewTab => {
+                    self.spawn_shell_tab();
+                    self.persist_open_tabs();
+                }
+                TitlebarAction::ToggleCommandsPanel => {
+                    self.settings_open = false;
+                    self.toggle_commands_panel();
+                }
                 TitlebarAction::ToggleUsageOverlay => {
                     self.usage_open = !self.usage_open;
                     if self.usage_open {
+                        self.settings_open = false;
                         self.request_dashboard_query();
+                    }
+                }
+                TitlebarAction::ToggleSettings => {
+                    self.settings_open = !self.settings_open;
+                    if self.settings_open {
+                        self.usage_open = false;
                     }
                 }
                 TitlebarAction::ToggleNotifications => {
@@ -348,7 +481,78 @@ impl eframe::App for WastonApp {
             }
         }
 
-        if self.usage_open {
+        if self.settings_open {
+            let active_cwd = self
+                .sessions
+                .active_session()
+                .map(|s| s.cwd.clone())
+                .unwrap_or_else(|| term_core::BaseFolderPreset::Home.resolve_path());
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(BG_ROOT))
+                .show(ctx, |ui| {
+                    if let Some(act) = render_settings_overlay(
+                        ui,
+                        &self.config,
+                        &active_cwd,
+                        &mut self.settings_state,
+                    ) {
+                        match act {
+                            SettingsOverlayAction::Close => self.settings_open = false,
+                            SettingsOverlayAction::SetFontSize(sz) => {
+                                self.config.font_size = sz.clamp(10.0, 24.0);
+                                self.config.save();
+                            }
+                            SettingsOverlayAction::SetDefaultShell(kind) => {
+                                self.config.default_shell = kind;
+                                self.config.save();
+                            }
+                            SettingsOverlayAction::SetNotifications(enabled) => {
+                                self.config.notifications_enabled = enabled;
+                                self.sessions.set_notifications_enabled(enabled);
+                                self.config.save();
+                            }
+                            SettingsOverlayAction::SetRestoreSessions(enabled) => {
+                                self.config.restore_sessions_on_startup = enabled;
+                                if enabled {
+                                    self.config.saved_tabs = self.sessions.export_saved_tabs();
+                                } else {
+                                    self.config.saved_tabs.clear();
+                                }
+                                self.config.save();
+                            }
+                            SettingsOverlayAction::SetDefaultCwd(cwd) => {
+                                self.config.default_cwd = cwd;
+                                self.config.save();
+                            }
+                            SettingsOverlayAction::AddExtraLogPath(path) => {
+                                if !self.config.extra_log_paths.contains(&path) {
+                                    self.config.extra_log_paths.push(path);
+                                    self.config.save();
+                                    let _ = self.telemetry.tx.send(
+                                        TelemetryCommand::UpdateWatchPaths(
+                                            self.config.extra_log_paths.clone(),
+                                        ),
+                                    );
+                                }
+                            }
+                            SettingsOverlayAction::RemoveExtraLogPath(idx) => {
+                                if idx < self.config.extra_log_paths.len() {
+                                    self.config.extra_log_paths.remove(idx);
+                                    self.config.save();
+                                    let _ = self.telemetry.tx.send(
+                                        TelemetryCommand::UpdateWatchPaths(
+                                            self.config.extra_log_paths.clone(),
+                                        ),
+                                    );
+                                }
+                            }
+                            SettingsOverlayAction::RescanTelemetry => {
+                                let _ = self.telemetry.tx.send(TelemetryCommand::ForceRescan);
+                            }
+                        }
+                    }
+                });
+        } else if self.usage_open {
             // Overlay a pantalla completa 'Uso de agentes'
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(BG_ROOT))
@@ -524,24 +728,40 @@ impl eframe::App for WastonApp {
                 }
             }
 
-            // Panel central de terminal
+            // Panel central de terminal (soporta paneles divididos horizontal/vertical)
+            let mut deferred_pane_action: Option<TerminalViewAction> = None;
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(BG_ROOT))
                 .show(ctx, |ui| {
-                    if let Some(active_id) = self.sessions.active_session_id() {
-                        let view_state = self.view_states.entry(active_id).or_default();
-                        if let Some(session) = self.sessions.active_session_mut() {
-                            let grid = render_terminal_view(
-                                ui,
-                                session,
-                                view_state,
-                                self.config.font_size,
-                                true,
-                            );
-                            let minimized =
-                                ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-                            if !minimized && grid.0 >= 24 && grid.1 >= 8 {
-                                self.last_viewport_grid = grid;
+                    if let (Some(active_id), Some(mut root)) = (
+                        self.sessions.active_session_id(),
+                        self.sessions.active_tab_root().cloned(),
+                    ) {
+                        let is_split = root.pane_count() > 1;
+                        let full_rect = ui.available_rect_before_wrap();
+                        let mut active_grid = None;
+                        render_pane_tree(
+                            ui,
+                            &mut root,
+                            full_rect,
+                            active_id,
+                            is_split,
+                            self.config.font_size,
+                            &mut self.sessions,
+                            &mut self.view_states,
+                            &mut active_grid,
+                            &mut deferred_pane_action,
+                            0,
+                        );
+                        self.sessions.set_active_tab_root(root);
+
+                        let minimized =
+                            ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+                        if !minimized {
+                            if let Some(grid) = active_grid {
+                                if !is_split && grid.0 >= 24 && grid.1 >= 8 {
+                                    self.last_viewport_grid = grid;
+                                }
                             }
                         }
                     } else {
@@ -579,6 +799,19 @@ impl eframe::App for WastonApp {
                         });
                     }
                 });
+
+            if let Some(pane_act) = deferred_pane_action {
+                match pane_act {
+                    TerminalViewAction::FocusPane(id) => self.sessions.focus_pane(id),
+                    TerminalViewAction::SplitRight => self.split_current_pane(true),
+                    TerminalViewAction::SplitDown => self.split_current_pane(false),
+                    TerminalViewAction::ClosePane(id) => {
+                        self.sessions.close_pane(id);
+                        self.view_states.remove(&id);
+                        self.persist_open_tabs();
+                    }
+                }
+            }
         }
 
         // Animación fluida mientras algún comando está trabajando; bajo consumo en reposo
@@ -593,6 +826,126 @@ impl eframe::App for WastonApp {
             std::time::Duration::from_millis(500)
         };
         ctx.request_repaint_after(next_repaint);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_pane_tree(
+    ui: &mut egui::Ui,
+    node: &mut PaneNode,
+    rect: Rect,
+    active_id: SessionId,
+    is_split: bool,
+    font_size: f32,
+    sessions: &mut SessionManager,
+    view_states: &mut HashMap<SessionId, TerminalViewState>,
+    active_grid: &mut Option<(u16, u16)>,
+    out_action: &mut Option<TerminalViewAction>,
+    node_id: u64,
+) {
+    match node {
+        PaneNode::Leaf(sid) => {
+            let sid = *sid;
+            let is_active = sid == active_id;
+            let view_state = view_states.entry(sid).or_default();
+            if let Some(session) = sessions.session_mut(sid) {
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect), |pane_ui| {
+                    let (grid, act) = render_terminal_view(
+                        pane_ui,
+                        session,
+                        view_state,
+                        font_size,
+                        is_active,
+                        is_split,
+                    );
+                    if is_active {
+                        *active_grid = Some(grid);
+                    }
+                    if act.is_some() {
+                        *out_action = act;
+                    }
+                });
+            }
+        }
+        PaneNode::Split {
+            horizontal,
+            ratio,
+            first,
+            second,
+        } => {
+            let sep = 4.0_f32;
+            let r = ratio.clamp(0.15, 0.85);
+            let (first_rect, sep_rect, second_rect) = if *horizontal {
+                let split_x = rect.min.x + (rect.width() - sep).max(1.0) * r;
+                (
+                    Rect::from_min_max(rect.min, Pos2::new(split_x, rect.max.y)),
+                    Rect::from_min_size(Pos2::new(split_x, rect.min.y), Vec2::new(sep, rect.height())),
+                    Rect::from_min_max(Pos2::new(split_x + sep, rect.min.y), rect.max),
+                )
+            } else {
+                let split_y = rect.min.y + (rect.height() - sep).max(1.0) * r;
+                (
+                    Rect::from_min_max(rect.min, Pos2::new(rect.max.x, split_y)),
+                    Rect::from_min_size(Pos2::new(rect.min.x, split_y), Vec2::new(rect.width(), sep)),
+                    Rect::from_min_max(Pos2::new(rect.min.x, split_y + sep), rect.max),
+                )
+            };
+
+            let sep_resp = ui.interact(
+                sep_rect,
+                ui.id().with(("pane_splitter", node_id)),
+                Sense::drag(),
+            );
+            if sep_resp.hovered() || sep_resp.dragged() {
+                ui.ctx().set_cursor_icon(if *horizontal {
+                    egui::CursorIcon::ResizeHorizontal
+                } else {
+                    egui::CursorIcon::ResizeVertical
+                });
+            }
+            if sep_resp.dragged() {
+                let delta = sep_resp.drag_delta();
+                if *horizontal && rect.width() > 40.0 {
+                    *ratio = (*ratio + delta.x / rect.width()).clamp(0.15, 0.85);
+                } else if !*horizontal && rect.height() > 40.0 {
+                    *ratio = (*ratio + delta.y / rect.height()).clamp(0.15, 0.85);
+                }
+            }
+            let sep_color = if sep_resp.hovered() || sep_resp.dragged() {
+                ACCENT_BLUE
+            } else {
+                BORDER_SUBTLE
+            };
+            ui.painter()
+                .rect_filled(sep_rect, egui::CornerRadius::ZERO, sep_color);
+
+            render_pane_tree(
+                ui,
+                first,
+                first_rect,
+                active_id,
+                true,
+                font_size,
+                sessions,
+                view_states,
+                active_grid,
+                out_action,
+                node_id.wrapping_mul(2).wrapping_add(1),
+            );
+            render_pane_tree(
+                ui,
+                second,
+                second_rect,
+                active_id,
+                true,
+                font_size,
+                sessions,
+                view_states,
+                active_grid,
+                out_action,
+                node_id.wrapping_mul(2).wrapping_add(2),
+            );
+        }
     }
 }
 
